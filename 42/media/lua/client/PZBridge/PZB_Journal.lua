@@ -91,7 +91,19 @@ if Events.OnPlayerGetDamage then
     Events.OnPlayerGetDamage.Add(function(character, damageType, damage)
         pcall(function()
             if character ~= getPlayer() then return end
-            J.write("damage", { type = tostring(damageType), amount = U.round(tonumber(damage) or 0, 2) })
+            -- кровотечение, голод и т.п. приходят каждый кадр: копим и пишем раз в 5 секунд одной строкой
+            local ty = tostring(damageType)
+            local amt = tonumber(damage) or 0
+            J.dmg = J.dmg or {}
+            local acc = J.dmg[ty] or { sum = 0, n = 0, at = 0 }
+            acc.sum, acc.n = acc.sum + amt, acc.n + 1
+            J.dmg[ty] = acc
+            local now = U.nowMs()
+            local continuous = (ty == "BLEEDING" or ty == "STARVATION" or ty == "DEHYDRATION" or ty == "INFECTION" or ty == "POISON")
+            if not continuous or now - acc.at >= 5000 then
+                J.write("damage", { type = ty, amount = U.round(acc.sum, 2), events = acc.n })
+                acc.sum, acc.n, acc.at = 0, 0, now
+            end
         end)
     end)
 end
