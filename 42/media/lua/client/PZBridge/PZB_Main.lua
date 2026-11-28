@@ -381,6 +381,13 @@ local function onTickGame()
         local ok, err = pcall(L.alarmWatch, p, now)
         if not ok then U.log("alarm watch error: " .. tostring(err)) end
     end
+    -- сигнализация машин: рефлекс только когда действует агент (как автопауза в guardTick)
+    if S.access and PZBridge.V and PZBridge.V.alarmWatch and now - (S.lastVehAlarmCheck or 0) >= 1000
+        and (S.job or now - (S.lastAgentCmdMs or 0) <= 120000) then
+        S.lastVehAlarmCheck = now
+        local ok, err = pcall(PZBridge.V.alarmWatch, p, now)
+        if not ok then U.log("vehicle alarm watch error: " .. tostring(err)) end
+    end
     if now - lastJob >= PZBridge.config.jobIntervalMs then
         lastJob = now
         if S.job and not S.access then PZBridge.stopAll("access off") end

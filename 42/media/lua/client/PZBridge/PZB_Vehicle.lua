@@ -405,4 +405,180 @@ Tool("stop_vehicle", { kind = "control", params = {}, fn = function(a, ctx, p)
     return "ok", "braking"
 end })
 
+---------------------------------------------------------------------------
+-- Двери машины: изнутри ISLockDoors (кнопка «Запереть двери» в радиальном меню,
+-- ISVehiclePartMenu.onLockDoors), снаружи по одной двери с ключом:
+-- ISLockVehicleDoor / ISUnlockVehicleDoor (ISVehicleMenu.onLockDoor/onUnlockDoor),
+-- подход к двери через ISPathFindAction:pathToVehicleArea.
+---------------------------------------------------------------------------
+
+local function lockVehicle(lock)
+    local name = lock and "lock_vehicle" or "unlock_vehicle"
+    return function(a, ctx, p)
+        local stepUI = T(lock and "UI_PZBridge_StepLockVehicle" or "UI_PZBridge_StepUnlockVehicle")
+        local inside = p:getVehicle()
+        if inside then
+            if lock and U.try(inside, "areAllDoorsLocked") == true then return "ok", "doors already locked" end
+            if not lock and U.try(inside, "isAnyDoorLocked") ~= true then return "ok", "doors already unlocked" end
+            ISVehiclePartMenu.onLockDoors(p, inside, lock)
+            return L.actionJob(ctx, name, function(job, pl)
+                local any = U.try(inside, "isAnyDoorLocked") == true
+                if lock and any then return "done", "doors locked from inside", V.info(inside, pl) end
+                if not lock and not any then return "done", "doors unlocked", V.info(inside, pl) end
+                return "failed", "doors did not change (broken locks?)"
+            end, lock and "locking the doors" or "unlocking the doors", stepUI)
+        end
+        local v, err = pickVehicle(a, p)
+        if not v then return "error", err end
+        local parts = {}
+        local n = U.try(v, "getMaxPassengers") or 0
+        for seat = 0, n - 1 do
+            local part = U.try(v, "getPassengerDoor", seat)
+            if part and U.try(part, "getDoor") then
+                if lock and U.try(v, "canLockDoor", part, p) == true then parts[#parts + 1] = part end
+                if not lock and U.try(v, "canUnlockDoor", part, p) == true then parts[#parts + 1] = part; break end
+            end
+        end
+        if #parts == 0 then
+            return "error", lock and "no door to lock from outside (need the key, or all locked already)" or "no door to unlock from outside (need the key, or nothing is locked)"
+        end
+        for _, part in ipairs(parts) do
+            ISTimedActionQueue.add(ISPathFindAction:pathToVehicleArea(p, v, part:getArea()))
+            if lock then
+                ISTimedActionQueue.add(ISLockVehicleDoor:new(p, part))
+            else
+                ISTimedActionQueue.add(ISUnlockVehicleDoor:new(p, part))
+            end
+        end
+        return L.actionJob(ctx, name, function(job, pl)
+            local okN = 0
+            for _, part in ipairs(parts) do
+                local d = U.try(part, "getDoor")
+                if d and (U.try(d, "isLocked") == true) == lock then okN = okN + 1 end
+            end
+            if okN == #parts then return "done", (lock and "locked " or "unlocked ") .. okN .. " doors", V.info(v, pl) end
+            return "failed", (lock and "locked " or "unlocked ") .. okN .. "/" .. #parts .. " doors (could not reach a door?)"
+        end, lock and "locking the doors" or "unlocking the doors", stepUI)
+    end
+end
+
+Tool("lock_vehicle", { params = { "vehicle_id" }, fn = lockVehicle(true) })
+Tool("unlock_vehicle", { params = { "vehicle_id" }, fn = lockVehicle(false) })
+
+---------------------------------------------------------------------------
+-- Пересесть: ISSwitchVehicleSeat (ISVehicleMenu.onSwitchSeat). Не соседнее
+-- сиденье - через свободное промежуточное, как ISVehicleMenu при посадке.
+---------------------------------------------------------------------------
+
+Tool("switch_seat", { params = { "seat" }, fn = function(a, ctx, p)
+    local v = p:getVehicle()
+    if not v then return "error", "not in a vehicle" end
+    local to = num(a.seat)
+    if not to then return "error", "seat required (0 = driver, 1 = front passenger, 2.. = back)" end
+    local from = v:getSeat(p)
+    if to == from then return "ok", "already in seat " .. to end
+    local n = U.try(v, "getMaxPassengers") or 0
+    if to < 0 or to >= n then return "error", "this vehicle has seats 0.." .. (n - 1) end
+    if U.try(v, "isSeatInstalled", to) == false then return "error", "seat " .. to .. " is removed" end
+    if U.try(v, "isSeatOccupied", to) == true then return "error", "seat " .. to .. " is occupied" end
+    if from == 0 then V.stopDrive("switch_seat") end
+    if U.try(v, "canSwitchSeat", from, to) == true then
+        ISVehicleMenu.onSwitchSeat(p, to)
+    else
+        local mid
+        for s = 0, n - 1 do
+            if s ~= from and s ~= to and U.try(v, "isSeatInstalled", s) ~= false and U.try(v, "isSeatOccupied", s) ~= true
+                and U.try(v, "canSwitchSeat", from, s) == true and U.try(v, "canSwitchSeat", s, to) == true then
+                mid = s
+                break
+            end
+        end
+        if not mid then return "error", "cannot move from seat " .. from .. " to " .. to .. " inside: exit_vehicle and enter_vehicle with seat=" .. to end
+        ISVehicleMenu.onSwitchSeat(p, mid)
+        ISTimedActionQueue.add(ISSwitchVehicleSeat:new(p, to, mid))
+    end
+    return L.actionJob(ctx, "switch_seat", function(job, pl)
+        local now = pl:getVehicle() and pl:getVehicle():getSeat(pl)
+        if now == to then return "done", "now in seat " .. to, V.info(v, pl) end
+        return "failed", "still in seat " .. tostring(now)
+    end, "changing seats", T("UI_PZBridge_StepSwitchSeat"))
+end })
+
+---------------------------------------------------------------------------
+-- Сигнализация машины. BaseVehicle:isAlarmActive() - сигнализация воет
+-- (есть сигнализация, она сработала, аккумулятор живой); звук слышен далеко,
+-- на него идут зомби. Рефлекс (только когда действует агент): событие
+-- vehicle_alarm; сидит за рулём своей заведённой машины - уехать на 60 клеток
+-- от воющей, иначе убежать на 50 клеток.
+---------------------------------------------------------------------------
+
+local alarmState = {}
+
+local function awayPoint(px, py, fx, fy, dist, fvx, fvy)
+    local dx, dy = px - fx, py - fy
+    local l = math.sqrt(dx * dx + dy * dy)
+    if l < 3 then
+        dx, dy, l = fvx or 1, fvy or 0, 1
+        local l2 = math.sqrt(dx * dx + dy * dy)
+        if l2 > 1e-6 then l = l2 end
+    end
+    return px + dx / l * dist, py + dy / l * dist
+end
+
+local function escapeAlarm(p, v, d)
+    local vx, vy = v:getX(), v:getY()
+    local mine = p:getVehicle()
+    if S.job then PZBridge.stopJob("vehicle alarm", "interrupted") end
+    if isGamePaused() then PZBridge.setPause(false) end
+    if mine and mine:isDriver(p) and mine:isEngineRunning() then
+        local fx, fy = forward(mine)
+        local tx, ty = awayPoint(mine:getX(), mine:getY(), vx, vy, 60, fx, fy)
+        local st = PZBridge.tools.drive_to.fn({ x = tx, y = ty, max_kmh = 30 }, { id = nil, tool = "drive_to" }, p)
+        if st == "running" then return "drive" end
+    end
+    if mine then
+        -- в машине, но не уехать: выйти и бежать
+        V.stopDrive("vehicle alarm")
+        ISVehicleMenu.onExit(p)
+        local job = { name = "flee", step = "getting out to flee", stepUI = T("UI_PZBridge_StepFlee") }
+        job.update = function(job, player, now)
+            if player:getVehicle() then
+                if now - job.startedMs > 8000 then return "failed", "could not get out of the vehicle" end
+                return nil
+            end
+            L.startFlee({ id = nil, tool = "flee" }, player, { distance = 50, mode = "run", x = vx, y = vy })
+            return nil
+        end
+        PZBridge.startJob(job, { id = nil, tool = "flee" })
+        return "exit_flee"
+    end
+    L.startFlee({ id = nil, tool = "flee" }, p, { distance = 50, mode = "run", x = vx, y = vy })
+    return "flee"
+end
+
+function V.alarmWatch(p, now)
+    local px, py = p:getX(), p:getY()
+    local seen = {}
+    for _, v in ipairs(cellVehicles()) do
+        local id = U.try(v, "getSqlId") or U.try(v, "getId")
+        if id then
+            seen[id] = true
+            local d = U.dist(v:getX(), v:getY(), px, py)
+            local on = (U.try(v, "isAlarmActive") == true) or (U.try(v, "isAlarmSoundOn") == true)
+            local was = alarmState[id]
+            alarmState[id] = on
+            if on and was ~= true and d <= 30 then
+                local how = escapeAlarm(p, v, d)
+                PZBridge.event("vehicle_alarm", { vehicle = id, name = tostring(U.try(v, "getScriptName") or "?"),
+                    x = math.floor(v:getX()), y = math.floor(v:getY()), dist = U.round(d, 1), reaction = how },
+                    "car alarm went off nearby: zombies will come to the noise; " .. (how == "drive" and "driving away" or "leaving on foot"))
+                PZBridge.notify(T("UI_PZBridge_VehicleAlarm"), true)
+            end
+        end
+    end
+    for id in pairs(alarmState) do
+        if not seen[id] then alarmState[id] = nil end
+    end
+end
+
 return V

@@ -80,5 +80,20 @@
     "UI_PZBridge_StepFirstAid": "first aid: disinfect and bandage",
     "UI_PZBridge_Alarm": "Alarm! The whole area will come here. Leaving.",
     "UI_PZBridge_StepVehicle": "vehicle",
-    "UI_PZBridge_StepDrive": "driving"
+    "UI_PZBridge_StepDrive": "driving",
+    "UI_PZBridge_StepResearch": "researching: %1",
+    "UI_PZBridge_StepResearchAll": "researching items: %1",
+    "UI_PZBridge_StepFence": "climbing over a fence",
+    "UI_PZBridge_StepRemoveSheet": "taking a sheet down from the window",
+    "UI_PZBridge_StepMakeBag": "making a bag from a sheet",
+    "UI_PZBridge_StepBattery": "taking batteries out",
+    "UI_PZBridge_StepEmpty": "pouring out: %1",
+    "UI_PZBridge_StepCookCombine": "cooking: %1",
+    "UI_PZBridge_StepForage": "foraging",
+    "UI_PZBridge_StepLight": "switching the lights",
+    "UI_PZBridge_StepRadio": "tuning the radio",
+    "UI_PZBridge_StepLockVehicle": "locking the car",
+    "UI_PZBridge_StepUnlockVehicle": "unlocking the car",
+    "UI_PZBridge_StepSwitchSeat": "changing seats",
+    "UI_PZBridge_VehicleAlarm": "Car alarm! Zombies will come to the noise. Getting away."
 }

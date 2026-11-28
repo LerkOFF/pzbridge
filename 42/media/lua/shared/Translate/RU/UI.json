@@ -80,5 +80,20 @@
     "UI_PZBridge_StepFirstAid": "первая помощь: обработка и перевязка",
     "UI_PZBridge_Alarm": "Сигнализация! Сюда сбежится вся округа. Ухожу.",
     "UI_PZBridge_StepVehicle": "машина",
-    "UI_PZBridge_StepDrive": "еду"
+    "UI_PZBridge_StepDrive": "еду",
+    "UI_PZBridge_StepResearch": "изучаю: %1",
+    "UI_PZBridge_StepResearchAll": "изучаю предметы: %1",
+    "UI_PZBridge_StepFence": "перелезаю через забор",
+    "UI_PZBridge_StepRemoveSheet": "снимаю простыню с окна",
+    "UI_PZBridge_StepMakeBag": "делаю сумку из простыни",
+    "UI_PZBridge_StepBattery": "достаю батарейки",
+    "UI_PZBridge_StepEmpty": "выливаю: %1",
+    "UI_PZBridge_StepCookCombine": "готовлю: %1",
+    "UI_PZBridge_StepForage": "собираю найденное",
+    "UI_PZBridge_StepLight": "переключаю свет",
+    "UI_PZBridge_StepRadio": "настраиваю радио",
+    "UI_PZBridge_StepLockVehicle": "запираю машину",
+    "UI_PZBridge_StepUnlockVehicle": "отпираю машину",
+    "UI_PZBridge_StepSwitchSeat": "пересаживаюсь",
+    "UI_PZBridge_VehicleAlarm": "Сигнализация машины! На шум придут зомби. Ухожу."
 }

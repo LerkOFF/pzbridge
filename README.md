@@ -14,7 +14,7 @@
 
 ## Машина
 
-`vehicles`, `enter_vehicle`, `start_engine`, `drive_to` (автопилот до точки или по точкам), `stop_vehicle`, `stop_engine`, `exit_vehicle`. Игра читает руль только с клавиатуры, поэтому автопилот держит скорость круиз-контролем и поворачивает машину боковыми толчками; рассчитан на медленную езду (до 25-30 км/ч) по дорогам и открытой местности. Багажник доступен для `take`/`transfer` по id из `vehicles`.
+`vehicles`, `enter_vehicle`, `start_engine`, `drive_to` (автопилот до точки или по точкам), `stop_vehicle`, `stop_engine`, `exit_vehicle`, `lock_vehicle`, `unlock_vehicle`, `switch_seat`. Игра читает руль только с клавиатуры, поэтому автопилот держит скорость круиз-контролем и поворачивает машину боковыми толчками; рассчитан на медленную езду (до 25-30 км/ч) по дорогам и открытой местности. Багажник доступен для `take`/`transfer` по id из `vehicles`.
 
 ## Журнал игрока
 
@@ -152,10 +152,10 @@ Lua в игре может писать только файлы `.txt`, `.json`,
 
 | Инструмент | Параметры | Что делает |
 | --- | --- | --- |
-| `move_to` | `x`, `y`, `z` или `place`, `mode` (auto, walk, sneak, run, sprint), `adjacent`, `open_doors`, `flee_on_threat`, `timeout`, пороги guard, `guard` | идёт к клетке, открывает двери по пути; в auto шаг без угрозы, крадётся, если зомби рядом и не замечают, бежит, если видят; при опасности прерывается событием `guard` |
+| `move_to` | `x`, `y`, `z` или `place`, `mode` (auto, walk, sneak, run, sprint), `adjacent`, `open_doors`, `climb_fences`, `flee_on_threat`, `timeout`, пороги guard, `guard` | идёт к клетке, открывает двери по пути, перелезает низкий забор, в который упёрся путь (событие `climb_fence`); в auto шаг без угрозы, крадётся, если зомби рядом и не замечают, бежит, если видят; при опасности прерывается событием `guard` |
 | `move_rel` | `dx`, `dy`, `mode` | то же, смещение от текущей позиции |
 | `flee` | `distance`, `mode`, `x`, `y` | отбежать от ближайших зомби или от точки |
-| `search` | `scope` (container, room, building, radius), `target`, `filter`, `stop_on_first`, `radius`, `take`, `max_containers`, `include_visited`, `include_corpses`, `mode` | обходит контейнеры по ближайшему, подходит, открывает (лут генерируется как в окне лута), запоминает содержимое и посещённое, находки в событиях `found` |
+| `search` | `scope` (container, room, building, radius), `target`, `filter`, `stop_on_first`, `radius`, `take`, `max_containers`, `include_visited`, `include_corpses`, `map_mark`, `mode` | обходит контейнеры по ближайшему, подходит, открывает (лут генерируется как в окне лута), запоминает содержимое и посещённое, находки в событиях `found`; обыскав здание целиком, ставит крест на карте мира (нужен карандаш или ручка, `map_mark=false` отключает) |
 | `fight` | `until` (clear, kills:N, target:ID), `kills`, `radius`, `seek_radius`, `weapon` (best, current, none, id), `firearms`, `finish` (stomp, weapon), `shove`, пороги guard, `guard` | бой: лучшее оружие ближнего боя, подход, поворот, удар; на поваленного зомби персонаж встаёт у головы (клетку головы считает игра по кости головы), так тот не поднимется, и бьёт ногой или оружием в голову, это убивает намного быстрее; если вплотную стоят двое и больше, ближнего валит толчком и дерётся с остальными, стоя на нём; `kills:N` значит «не меньше N и пока никто не преследует»; guard отступает бегом и ставит задачу на паузу |
 | `shout` | `whisper` | крик как клавиша Q: стоя громко, зомби вокруг слышат и идут на звук; крадучись шёпот |
 | `wait` | `seconds` или `game_minutes`, `interrupt_on_threat` | подождать |
@@ -169,6 +169,29 @@ Lua в игре может писать только файлы `.txt`, `.json`,
 `allow_dirty=true`), `fill`, `open`, `close`, `lock`, `unlock`, `climb_window`, `smash_window`,
 `barricade` (одна доска за вызов: молоток, доска, 2 гвоздя), `unbarricade`, `sleep`, `rest`,
 `face`, `attack` (один удар), `say`.
+
+### Быт, изучение, карта
+
+| Инструмент | Параметры | Что делает (ванильное действие) |
+| --- | --- | --- |
+| `research` | `item_id`, `filter`, `fullType` | изучить предмет в инвентаре или в осмотренном контейнере рядом, предмет возвращается на место (`ISResearchRecipe`) |
+| `research_all` | `radius` | изучить по очереди всё, что ещё даёт рецепты, в инвентаре и осмотренных контейнерах здания |
+| `climb_fence` | `x`, `y`, `z` или `direction` (N, S, E, W), `tall` | перелезть через низкий забор (`ISClimbOverFence`); высокий только с `tall=true` |
+| `map_mark` | `x`, `y`, `symbol` (X, Checkmark, House, ... или text), `text`, `pen` | символ или подпись на карте мира игрока (клавиша M), нужен карандаш или ручка, цвет по ручке |
+| `map_mark_building` | `id`, `symbol`, `force` | крест в центр здания, один раз на здание |
+| `remove_sheet` | `x`, `y`, `z`, `radius` | снять простыню или шторы с окна (`ISRemoveSheetAction`) |
+| `make_bag` | `item_id`, `replace`, `wear` | наплечная сумка из простыни (рецепт `MakeSheetSlingBag`) и надеть на спину |
+| `take_batteries` | `item_id`, `radius`, `include_empty` | батарейки из радио, раций, ТВ (`ISDeviceBatteryAction`) и фонариков (рецепт `RemoveBattery`) |
+| `empty_fluid` | `item_id`, `force` | вылить содержимое ёмкости (`ISFluidEmptyAction`); чистую воду только с `force=true` |
+| `cook_combine` | `base_id` или `base`, `ingredients[]`, `recipe`, `max` | составное блюдо (салат, суп, сэндвич) через `ISAddItemInRecipe`; без списка берёт свежее скоропортящееся |
+| `forage` | `mode` (on, off, list), `seconds`, `radius` | режим собирательства (`ISSearchManager`) и список замеченного |
+| `forage_pick` | `id`, `max`, `radius` | подобрать замеченное, как двойной клик по значку (`ISForageAction`) |
+| `light` | `value` (on, off), `scope` (room, building) или `x`, `y`, `z` | выключатели света (`ISToggleLightAction`), сообщает, где нет тока |
+| `radio` | `value`, `channel` (emergency, кГц или МГц), `item_id` | включить радио и настроить (`ISRadioAction`); emergency - частота аварийного вещания этого мира |
+| `lock_vehicle`, `unlock_vehicle` | `vehicle_id` | изнутри все двери (`ISLockDoors`), снаружи по двери с ключом |
+| `switch_seat` | `seat` | пересесть внутри машины (`ISSwitchVehicleSeat`) |
+
+Рефлекс сигнализации машины: когда действует агент, а в 30 клетках завыла машина (`BaseVehicle:isAlarmActive()`), мод бросает дело, пишет событие `vehicle_alarm` и уезжает на 60 клеток, если персонаж за рулём заведённой машины, иначе убегает на 50 клеток.
 
 ### Управление и память
 
@@ -330,6 +353,14 @@ Cursor (`~/.cursor/mcp.json`) и другие клиенты с JSON-конфи�
 * Баррикада через наследника `ISBarricadeAction` (ванильная проверка молотка в 42.22 сломана).
 * Генерация лута при `search` (`ItemPicker.fillContainer`).
 * Открытие дверей по пути: мод открывает закрытую дверь рядом, если путь встал.
+* Перелезание забора в `move_to`: срабатывает, только когда персонаж стоит у забора, а путь встал или кончился; если ванильный путь сам обходит забор, мод не вмешивается.
+* Символы на карте мира: добавляются через `UIWorldMap.getAPIv3():getSymbolsAPIv2()` с `MapItem.getSingleton()` (скрытый экземпляр, если карта ни разу не открывалась). Проверить, что крест виден на карте M и сохраняется.
+* `make_bag`: имя рецепта `MakeSheetSlingBag` и надевание сумки на спину.
+* `take_batteries` для радио в сумке (данные устройства подставляются в действие), для фонарика через рецепт `RemoveBattery`.
+* `cook_combine`: после первого ингредиента пустая миска превращается в новое блюдо, следующие добавляются в него.
+* `forage_pick`: значки берутся из `ISSearchManager.forageIcons` (видимые), подбор через `ISForageIcon:doForage`.
+* `radio channel=emergency`: частота берётся из `DynamicRadio.channels` (категория Emergency).
+* Сигнализация машины: признак `isAlarmActive()` и уезд автопилотом.
 
 ## Лицензия
 

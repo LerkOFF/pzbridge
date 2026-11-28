@@ -6,6 +6,7 @@ require "PZBridge/PZB_Percept"
 require "TimedActions/ISBaseTimedAction"
 require "TimedActions/ISTimedActionQueue"
 require "TimedActions/WalkToTimedAction"
+require "TimedActions/ISClimbOverFence"
 
 local U = PZBridge.U
 local S = PZBridge.S
@@ -45,6 +46,54 @@ end
 function PZBWalkAction:new(character, location)
     local o = ISWalkToTimedAction.new(self, character, location)
     return o
+end
+
+---------------------------------------------------------------------------
+-- Перелезание через забор: ванильный ISClimbOverFence (как пункт меню
+-- «Перелезть через»), наследник только запоминает, откуда и куда лезли,
+-- чтобы проверить результат.
+---------------------------------------------------------------------------
+
+PZBClimbOverFence = ISClimbOverFence:derive("PZBClimbOverFence")
+
+function PZBClimbOverFence:perform()
+    local sq = self.character:getCurrentSquare()
+    S.fenceClimb = { x = sq and sq:getX(), y = sq and sq:getY(), z = sq and sq:getZ(),
+                     dir = tostring(self:getFacingDirection()), ms = U.nowMs() }
+    ISClimbOverFence.perform(self)
+end
+
+function PZBClimbOverFence:new(character, item, direction)
+    return ISClimbOverFence.new(self, character, item, direction)
+end
+
+local FENCE_DIRS = { { 0, -1, "N" }, { 0, 1, "S" }, { 1, 0, "E" }, { -1, 0, "W" } }
+
+-- Забор на краю клетки игрока в сторону цели (tx, ty): низкий (getHoppableTo)
+-- или, если allowTall, высокий (getWallHoppableTo). Возвращает объект и направление.
+function L.fenceToward(player, tx, ty, allowTall)
+    local psq = player:getCurrentSquare()
+    if not psq then return nil end
+    local px, py, pz = psq:getX(), psq:getY(), psq:getZ()
+    local d0 = U.dist(px + 0.5, py + 0.5, tx + 0.5, ty + 0.5)
+    local best, bestD, bestDir, bestTall
+    for _, d in ipairs(FENCE_DIRS) do
+        local n = P.square(px + d[1], py + d[2], pz)
+        if n then
+            local o = U.try(psq, "getHoppableTo", n)
+            local tall = false
+            if not o and allowTall then
+                o = U.try(psq, "getWallHoppableTo", n)
+                tall = o ~= nil
+            end
+            if o and U.try(o, "isTallHoppable") == true then tall = true end
+            if o and (allowTall or not tall) then
+                local dn = U.dist(n:getX() + 0.5, n:getY() + 0.5, tx + 0.5, ty + 0.5)
+                if dn < d0 - 0.3 and (not bestD or dn < bestD) then best, bestD, bestDir, bestTall = o, dn, d[3], tall end
+            end
+        end
+    end
+    return best, bestDir, bestTall
 end
 
 ---------------------------------------------------------------------------
@@ -107,6 +156,9 @@ function L.newMover(tx, ty, tz, opts)
     -- вошёл в здание, а рядом зомби: закрыть за собой дверь или окно
     m.closeBehind = opts.close_behind ~= false
     m.closeRadius = opts.close_radius or 25
+    -- путь упёрся в низкий забор: перелезть (как игрок), не больше 4 раз за путь
+    m.climbFences = opts.climb_fences ~= false
+    m.fenceClimbs = 0
     m.repaths = 0
     m.maxRepaths = opts.max_repaths or 5
     m.state = "init"
@@ -566,6 +618,21 @@ function L.closedDoorNear(player, tx, ty)
     return best
 end
 
+-- Низкий забор между игроком и целью: поставить ванильное перелезание.
+function Mover:tryFence(player, now)
+    if not self.climbFences or self.fenceClimbs >= 4 then return nil end
+    local f, dir = L.fenceToward(player, self.tx, self.ty, false)
+    if not f or not IsoDirections or not IsoDirections[dir] then return nil end
+    ISTimedActionQueue.clear(player)
+    ISTimedActionQueue.add(PZBClimbOverFence:new(player, f, IsoDirections[dir]))
+    self.fenceClimbs = self.fenceClimbs + 1
+    self.state = "fence"
+    self.lastMoveMs = now
+    local fsq = f:getSquare()
+    PZBridge.event("climb_fence", { x = fsq and fsq:getX(), y = fsq and fsq:getY(), dir = dir }, "path blocked by a low fence: climbing over")
+    return "moving", "climbing over a fence", T("UI_PZBridge_StepFence")
+end
+
 -- Шаг. Возвращает "moving" | "arrived" | "failed", сообщение (англ.)
 -- и, для шага "moving", текст для окна (перевод) или nil.
 function Mover:update(player, now, threat)
@@ -629,6 +696,15 @@ function Mover:update(player, now, threat)
         end
         return "moving", "trying another window", T("UI_PZBridge_StepClimb")
     end
+    -- перелезаем через забор: ждём конца, потом путь заново с новой стороны
+    if self.state == "fence" then
+        if P.isBusy(player) then return "moving", "climbing over a fence", T("UI_PZBridge_StepFence") end
+        self.state = "moving"
+        if self:arrived(player) then S.moveMode = nil; return "arrived" end
+        local ok, err = self:begin(player)
+        if not ok then return "failed", err end
+        return "moving"
+    end
     -- закрываем за собой: ждём конца действия и продолжаем путь
     if self.closing then
         if P.isBusy(player) then return "moving", "closing behind", T("UI_PZBridge_StepCloseBehind") end
@@ -677,6 +753,9 @@ function Mover:update(player, now, threat)
             local lsq = ld:getSquare()
             return "failed", "path blocked by a locked door at " .. lsq:getX() .. "," .. lsq:getY()
         end
+        -- стоим у низкого забора, а цель за ним: перелезть (ванильное действие игрока)
+        local fst, fmsg, fui = self:tryFence(player, now)
+        if fst then return fst, fmsg, fui end
     end
     local stuck = (now - self.lastMoveMs) > 6000
     if (not busy) or stuck then
@@ -698,6 +777,11 @@ function Mover:update(player, now, threat)
             end
         end
         if self.state == "door" and busy then return "moving" end
+        -- путь не нашёлся или кончился у забора: перелезть, прежде чем искать путь заново
+        if not busy then
+            local fst, fmsg, fui = self:tryFence(player, now)
+            if fst then return fst, fmsg, fui end
+        end
         if self.lastDoor and not busy then
             if not U.try(self.lastDoor, "IsOpen") then L.markLocked(self.lastDoor) end
             self.lastDoor = nil
@@ -729,7 +813,7 @@ function L.startMoveTo(ctx, p, x, y, z, args)
     local g = L.mergeGuard(args)
     local useGuard = args.guard ~= false
     local mover = L.newMover(x, y, z or p:getZ(), { mode = args.mode or "auto", adjacent = args.adjacent, arrive = args.arrive, open_doors = args.open_doors, allow_glass = args.allow_glass,
-        close_behind = args.close_behind, close_radius = args.close_radius })
+        close_behind = args.close_behind, close_radius = args.close_radius, climb_fences = args.climb_fences })
     local timeout = (args.timeout or 300) * 1000
     local job = { name = ctx.tool or "move_to", step = "going to " .. math.floor(x) .. "," .. math.floor(y),
                   stepUI = T("UI_PZBridge_StepGoTo", math.floor(x), math.floor(y)) }
@@ -1006,9 +1090,19 @@ function L.startSearch(ctx, p, args)
         if includeVisited or not mem.visitedContainers[e.cid] then todo[#todo + 1] = e end
     end
     local bkey = building and P.buildingKey(building) or nil
+    -- обыск здания закончен: крест на карте мира в центре здания (как игрок карандашом)
+    local function markSearched(player, res)
+        if not bkey or args.map_mark == false or not PZBridge.mapMarkBuilding then return end
+        local ok, st, msg, info = pcall(PZBridge.mapMarkBuilding, player, bkey, { auto = true })
+        if not res then return end
+        if ok and st == "ok" then res.map_mark = info
+        elseif ok then res.map_mark_skipped = msg end
+    end
     if #todo == 0 then
         if bkey then mem.visitedBuildings[bkey] = true end
-        return "ok", "nothing to search (everything already visited)", { searched = 0, found = U.array({}), building = bkey }
+        local res = { searched = 0, found = U.array({}), building = bkey }
+        markSearched(p, res)
+        return "ok", "nothing to search (everything already visited)", res
     end
     local maxC = args.max_containers or 60
     local job = { name = "search", step = "searching", stepUI = T("UI_PZBridge_StepSearch"), result = { searched = 0, found = U.array({}), containers = U.array({}), building = bkey } }
@@ -1022,7 +1116,10 @@ function L.startSearch(ctx, p, args)
         end
         if job.cur == nil then
             if #todo == 0 or job.result.searched >= maxC then
-                if bkey and #todo == 0 then mem.visitedBuildings[bkey] = true end
+                if bkey and #todo == 0 then
+                    mem.visitedBuildings[bkey] = true
+                    markSearched(player, job.result)
+                end
                 local n = #job.result.found
                 return "done", (n > 0) and ("found: " .. n) or "nothing matching", job.result
             end
@@ -1033,7 +1130,7 @@ function L.startSearch(ctx, p, args)
                 if not bd or d < bd then bi, bd = i, d end
             end
             job.cur = table.remove(todo, bi)
-            job.mover = L.newMover(job.cur.sq:getX(), job.cur.sq:getY(), job.cur.sq:getZ(), { mode = args.mode or "auto", adjacent = true, max_repaths = 3 })
+            job.mover = L.newMover(job.cur.sq:getX(), job.cur.sq:getY(), job.cur.sq:getZ(), { mode = args.mode or "auto", adjacent = true, max_repaths = 3, climb_fences = args.climb_fences })
             job.phase = "walk"
         end
         local e = job.cur
@@ -1447,7 +1544,7 @@ function L.startFight(ctx, p, args)
             -- бить, только стоя у головы (или если подойти так и не вышло)
             if (hd <= 0.6 or tries >= 6) and downedNear.dist <= range + 0.3 and now - job.lastAttackMs > interval then
                 local ok
-                ok = L.finishDowned(player, downedNear.obj, finish)
+                ok = L.finishDowned(player, downedNear.obj, args.finish or "stomp")
                 if ok then job.lastAttackMs = now end
             end
             return nil
