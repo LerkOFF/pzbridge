@@ -863,19 +863,32 @@ function L.fleePoint(player, fx, fy, dist)
     if len < 0.01 then ax, ay, len = 1, 0, 1 end
     ax, ay = ax / len, ay / len
     local base = math.atan2 and math.atan2(ay, ax) or math.atan(ay, ax)
-    local offsets = { 0, 0.5, -0.5, 1.0, -1.0, 1.5, -1.5 }
-    for _, scale in ipairs({ 1.0, 0.7, 0.45 }) do
-        for _, off in ipairs(offsets) do
+    local offsets = { 0, 0.5, -0.5, 1.0, -1.0, 1.5, -1.5, 2.0, -2.0 }
+    -- Не убегать в другую толпу: у каждой точки считаем зомби рядом с ней и у середины пути,
+    -- берём точку с наименьшим числом (при равенстве - ближе к направлению «от угрозы»).
+    local all = P.zombies(player, 60, false)
+    local function crowdAt(x, y, r)
+        local n = 0
+        for _, z in ipairs(all) do
+            if U.dist(z.x, z.y, x, y) <= r then n = n + 1 end
+        end
+        return n
+    end
+    local best, bestScore
+    for si, scale in ipairs({ 1.0, 0.7, 0.45 }) do
+        for oi, off in ipairs(offsets) do
             local a = base + off
             local tx = px + math.cos(a) * dist * scale
             local ty = py + math.sin(a) * dist * scale
             local sq = P.square(tx, ty, pz)
             if sq and U.try(sq, "isFree", false) and U.try(sq, "isSolidFloor") ~= false then
-                return sq
+                local mx, my = (px + tx) / 2, (py + ty) / 2
+                local score = crowdAt(tx, ty, 15) * 10 + crowdAt(mx, my, 8) * 10 + oi + si * 3
+                if not bestScore or score < bestScore then best, bestScore = sq, score end
             end
         end
     end
-    return nil
+    return best
 end
 
 function L.startFlee(ctx, p, args)
@@ -1563,7 +1576,9 @@ function L.startFight(ctx, p, args)
         local zs = P.zombies(player, math.max(radius, seekRadius), false)
         if untilKind == "target" then
             for _, z in ipairs(zs) do if z.id == untilVal then return z, zs end end
-            return nil, zs
+            -- цель убита или пропала, а другие идут на персонажа: защищаться от них,
+            -- выбирая как обычно (раньше бой искал только мёртвую цель и стоял, пока его кусали)
+            job.targetGone = true
         end
         -- приоритет: кто идёт ко мне, затем ближайший; недостижимых (за запертой дверью) пропускаем минуту
         local best
@@ -1672,7 +1687,7 @@ function L.startFight(ctx, p, args)
         elseif untilKind == "clear" then
             goalMet = true
             for _, z in ipairs(zs) do if z.dist <= radius then goalMet = false; break end end
-        elseif untilKind == "target" then goalMet = (target == nil) end
+        elseif untilKind == "target" then goalMet = (job.targetGone == true) end
         if goalMet and active == 0 then
             PZBridge.notify(T("UI_PZBridge_FightDone", k), true)
             return "done", "done: killed " .. k .. " zombies", job.result
@@ -1683,6 +1698,12 @@ function L.startFight(ctx, p, args)
             PZBridge.notify(T("UI_PZBridge_FightExtra", kstr, active), false)
             PZBridge.event("fight_progress", { kills = k, active = active },
                 "killed " .. kstr .. ", but " .. active .. " more are coming, finishing them")
+        end
+        if not target then
+            -- кто-то вплотную (за дверью или помеченный недостижимым): всё равно защищаться
+            for _, z in ipairs(zs) do
+                if z.dist <= 1.6 and math.abs(z.z - player:getZ()) < 1 and z.obj then target = z; break end
+            end
         end
         if not target then
             job.noTargetSince = job.noTargetSince or now
