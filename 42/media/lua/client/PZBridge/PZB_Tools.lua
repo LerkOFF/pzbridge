@@ -1010,6 +1010,57 @@ Tool("drink_from", { params = { "x", "y", "z" }, fn = function(a, ctx, p)
     end, "drinking from " .. on, T("UI_PZBridge_StepDrinkFrom", on))
 end })
 
+-- Стирка у раковины, ванны или бочки (как игрок): грязные бинты и тряпки становятся
+-- чистыми (запас перевязок), одежда и оружие в крови отмываются, можно умыться самому.
+-- what: bandages (по умолчанию) | clothes | weapons | all | self; item_id - одна вещь.
+-- Вещь должна лежать в основном инвентаре: из сумок переносится сама.
+local DIRTY_BANDAGES = { ["Base.BandageDirty"] = 1, ["Base.RippedSheetsDirty"] = 1, ["Base.DenimStripsDirty"] = 1, ["Base.LeatherStripsDirty"] = 1 }
+
+local function washKind(it)
+    if DIRTY_BANDAGES[tostring(it:getFullType())] or U.try(it, "getItemAfterCleaning") then return "bandages" end
+    if instanceof(it, "Clothing") or instanceof(it, "InventoryContainer") then
+        local blood = U.try(it, "getBloodLevel") or 0
+        local dirt = U.try(it, "getDirtiness") or 0
+        if blood > 0 or dirt > 0 then return "clothes" end
+        return nil
+    end
+    if instanceof(it, "HandWeapon") and (U.try(it, "getBloodLevel") or 0) > 0 then return "weapons" end
+    return nil
+end
+
+Tool("wash", { params = { "what", "x", "y", "z" }, fn = function(a, ctx, p)
+    local what = tostring(a.what or "bandages")
+    local o = waterSource(p, { x = a.x, y = a.y, z = a.z, radius = num(a.radius) or 12, allow_dirty = true })
+    if not o then return "error", "no water source nearby (sink, bath, barrel)" end
+    if (U.try(o, "getFluidAmount") or 0) <= 0 then return "error", "water source is empty" end
+    local soaps = p:getInventory():getSoapList(nil, true)
+    if what == "self" then
+        ISWorldObjectContextMenu.onWashYourself(p, o, soaps)
+        return L.actionJob(ctx, "wash", nil, "washing myself", T("UI_PZBridge_StepWash"))
+    end
+    local list = {}
+    if a.item_id then
+        local it = invItem(p, a)
+        if not it then return "error", "no item " .. tostring(a.item_id) end
+        list[1] = it
+    else
+        for _, it in ipairs(P.inventoryItems(p)) do
+            local k = washKind(it)
+            -- надетую одежду стирать только по what=clothes/all: мокрая одежда холодит
+            if k and (what == "all" or what == k) then list[#list + 1] = it end
+        end
+    end
+    if #list == 0 then return "ok", "nothing to wash (" .. what .. ")" end
+    for _, it in ipairs(list) do ISInventoryPaneContextMenu.transferIfNeeded(p, it) end
+    ISWorldObjectContextMenu.onWashClothing(p, o, soaps, list, nil)
+    local names = U.array({})
+    for _, it in ipairs(list) do names[#names + 1] = tostring(it:getDisplayName()) end
+    ctx.data = { items = names, soap = soaps and soaps:size() > 0 or false }
+    return L.actionJob(ctx, "wash", function(job, pl)
+        return "done", "washed " .. #names .. " items", ctx.data
+    end, "washing " .. #names .. " items", T("UI_PZBridge_StepWash"))
+end })
+
 Tool("drink", { params = { "what" }, fn = function(a, ctx, p)
     a.how = "drink"
     local st, msg, data = PZBridge.tools.use.fn(a, ctx, p)
