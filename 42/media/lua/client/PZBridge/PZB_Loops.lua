@@ -1325,7 +1325,7 @@ function L.shove(player, z)
     return ok
 end
 
--- Закрытая дверь рядом с зомби, между ним и персонажем (зомби ломится в неё).
+-- Закрытая дверь или окно рядом с зомби, между ним и персонажем (зомби ломится в них).
 function L.doorBetween(player, z)
     local zsq = z and z:getCurrentSquare()
     if not zsq then return nil end
@@ -1341,7 +1341,9 @@ function L.doorBetween(player, z)
                 local objs = sq:getObjects()
                 for i = 0, objs:size() - 1 do
                     local o = objs:get(i)
-                    if P.isDoor(o) and U.try(o, "IsOpen") ~= true and U.try(o, "isBarricaded") ~= true then
+                    local closedWindow = P.isWindow(o) and U.try(o, "IsOpen") ~= true and U.try(o, "isSmashed") ~= true
+                        and U.try(o, "isPermaLocked") ~= true
+                    if (P.isDoor(o) or closedWindow) and U.try(o, "IsOpen") ~= true and U.try(o, "isBarricaded") ~= true then
                         local ox, oy = sq:getX() + 0.5, sq:getY() + 0.5
                         local dz = U.dist(ox, oy, zx, zy)
                         -- дверь ближе к персонажу, чем сам зомби: она стоит между ними
@@ -1375,7 +1377,7 @@ function L.doorAmbush(player, job, z, now, zid)
         if now - w.t < 2500 then return false end
         local door = L.doorBetween(player, z)
         if not door then return false end
-        a = { door = door, phase = "approach", t = now }
+        a = { door = door, phase = "approach", t = now, window = P.isWindow(door) }
         job.amb = a
         job.waitAt = nil
         PZBridge.event("door_ambush", { x = door:getSquare():getX(), y = door:getSquare():getY() }, "zombie is banging on a closed door: opening it and shoving first")
@@ -1398,6 +1400,7 @@ function L.doorAmbush(player, job, z, now, zid)
         a.phase = "unlock"
         return true
     end
+    if a.phase == "unlock" and a.window then a.phase = "open" end
     if a.phase == "unlock" then
         if P.isBusy(player) then return true end
         local locked = (U.try(door, "isLocked") == true) or (U.try(door, "isLockedByKey") == true)
@@ -1420,7 +1423,11 @@ function L.doorAmbush(player, job, z, now, zid)
         if U.try(door, "IsOpen") ~= true then
             -- лицом к зомби заранее, чтобы толчок вышел сразу после открытия
             pcall(player.faceThisObject, player, z)
-            ISTimedActionQueue.add(ISOpenCloseDoor:new(player, door))
+            if a.window then
+                ISTimedActionQueue.add(ISOpenCloseWindow:new(player, door))
+            else
+                ISTimedActionQueue.add(ISOpenCloseDoor:new(player, door))
+            end
         end
         a.phase = "strike"
         a.openAt = now
@@ -1428,8 +1435,24 @@ function L.doorAmbush(player, job, z, now, zid)
     end
     if a.phase == "strike" then
         if U.try(door, "IsOpen") ~= true then
-            if now - (a.openAt or now) > 3000 then job.amb = nil; return false end
+            -- окно открывается не с первого раза: ещё попытки, пока не заклинит
+            if a.window and not P.isBusy(player) and (a.tries or 1) < 5 and U.try(door, "isPermaLocked") ~= true then
+                a.tries = (a.tries or 1) + 1
+                a.phase = "open"
+                return true
+            end
+            if now - (a.openAt or now) > 3000 and not P.isBusy(player) then
+                job.amb = nil
+                job.unreachable = job.unreachable or {}
+                job.unreachable[zid or z] = now
+                return false
+            end
             return true
+        end
+        if a.window then
+            -- в окно не толкать (вытолкнет обратно): зомби полезет, упадёт внутрь, бой добьёт его лежачим
+            job.amb = nil
+            return false
         end
         local d = U.dist(player:getX(), player:getY(), z:getX(), z:getY())
         if d <= 1.5 and U.try(z, "isOnFloor") ~= true then
@@ -1689,7 +1712,17 @@ function L.startFight(ctx, p, args)
         end
         if target.dist > range then
             -- зомби сам идёт ко мне: стоять и ждать, иначе подходить
+            -- но если он застрял (стоит на месте больше 4 с), он не придёт: идти к нему самому
+            local stuck = false
             if target.targeting and target.dist < 3.5 and not downed then
+                local sw = job.stuckWait
+                if not sw or sw.id ~= target.id or U.dist(sw.x, sw.y, target.x, target.y) > 0.5 then
+                    job.stuckWait = { id = target.id, x = target.x, y = target.y, t = now }
+                elseif now - sw.t > 4000 then
+                    stuck = true
+                end
+            end
+            if target.targeting and target.dist < 3.5 and not downed and not stuck then
                 if job.mover then job.mover:cancel(player); job.mover = nil end
                 pcall(player.faceThisObject, player, z)
                 return nil
