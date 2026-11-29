@@ -109,7 +109,11 @@ function PZBridge.pollCommands(skipOnly)
             if id > maxId then maxId = id end
             if not skipOnly then
                 S.lastCmdId = id
-                S.lastAgentCmdMs = U.nowMs()
+                -- действием агента считаются только действия в мире; запросы и служебные
+                -- команды (get_state, set_sandbox, reply) не включают автопаузу у играющего человека
+                local def = tool and PZBridge.tools[tool]
+                local kind = def and def.kind or "action"
+                if kind ~= "query" and kind ~= "control" then S.lastAgentCmdMs = U.nowMs() end
                 if err then
                     PZBridge.setResult(id, tool, "error", err)
                 else
