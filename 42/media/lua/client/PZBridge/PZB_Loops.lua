@@ -1299,6 +1299,34 @@ function L.headPoint(z, player, offset)
     return zx, zy, zz, false
 end
 
+-- Куда встать у лежачего зомби. Сначала на грудь (лицом к голове), но эта точка
+-- бывает в непроходимой клетке (рама окна, стена, мебель): тогда на центр тела,
+-- потом рядом с телом со своей стороны. tries - сколько раз уже не дошли.
+function L.standPoint(player, zo, tries, offset)
+    local zx, zy, zz = zo:getX(), zo:getY(), zo:getZ()
+    local cands = {}
+    local hx, hy = L.headPoint(zo, player, offset)
+    cands[#cands + 1] = { hx, hy }
+    cands[#cands + 1] = { zx, zy }
+    local px, py = player:getX(), player:getY()
+    local d = math.max(0.01, U.dist(px, py, zx, zy))
+    cands[#cands + 1] = { zx + (px - zx) / d * 0.55, zy + (py - zy) / d * 0.55 }
+    local function free(x, y)
+        local sq = getCell():getGridSquare(math.floor(x), math.floor(y), math.floor(zz))
+        if not sq then return false end
+        if U.try(sq, "isSolid") == true or U.try(sq, "isSolidTrans") == true then return false end
+        return true
+    end
+    -- по две попытки на точку, непроходимые пропускаем
+    local start = math.min(#cands, math.floor((tries or 0) / 2) + 1)
+    for i = start, #cands do
+        local c = cands[i]
+        if free(c[1], c[2]) then return c[1], c[2], zz end
+    end
+    local c = cands[#cands]
+    return c[1], c[2], zz
+end
+
 -- Удар по лежачему: развернуться к голове, затем удар ногой (shove) или оружием.
 function L.finishDowned(player, z, how)
     local hx, hy = L.headPoint(z, player)
@@ -1666,11 +1694,12 @@ function L.startFight(ctx, p, args)
             local zo = downedNear.obj
             -- встать на грудь (между центром тела и головой) лицом к голове:
             -- так зомби прижат, а удар ногой приходится в голову
-            local zx, zy, zzz = L.headPoint(zo, player, args.stand_offset or 0.35)
+            local zx, zy, zzz = L.standPoint(player, zo, tries, args.stand_offset or 0.35)
             local hd = U.dist(player:getX(), player:getY(), zx, zy)
             job.step = job.step .. ", to chest " .. tostring(U.round(hd, 2)) .. ", tries " .. tostring(tries) .. ", head by " .. tostring(L.lastHeadSrc)
             local onTopDist = args.on_top_dist or 0.35
-            if hd > onTopDist and tries < 6 then
+            local maxTries = 8
+            if hd > onTopDist and tries < maxTries and downedNear.dist > 0.55 then
                 if job.mover then job.mover:cancel(player); job.mover = nil end
                 local moved = job.stepTo ~= nil and U.dist(job.stepTo[1], job.stepTo[2], zx, zy) > 0.35
                 local fresh = job.stepTo == nil or job.stepToId ~= downedNear.id
@@ -1688,7 +1717,9 @@ function L.startFight(ctx, p, args)
                 job.stepTo = nil
             end
             -- бить, только стоя у головы (или если подойти так и не вышло)
-            if (hd <= 0.6 or tries >= 6) and downedNear.dist <= range + 0.3 and now - job.lastAttackMs > interval then
+            -- вплотную к телу (меньше 0.75) тоже бить: стоять на нём не обязательно, лишь бы достать ногой
+            local close = downedNear.dist <= 0.75
+            if (hd <= 0.6 or close or tries >= maxTries) and downedNear.dist <= range + 0.3 and now - job.lastAttackMs > interval then
                 local ok
                 ok = L.finishDowned(player, downedNear.obj, args.finish or "stomp")
                 if ok then job.lastAttackMs = now end

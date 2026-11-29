@@ -823,7 +823,10 @@ local function woundList(p)
     local parts = p:getBodyDamage():getBodyParts()
     for i = 0, parts:size() - 1 do
         local bp = parts:get(i)
-        if not bp:bandaged() and ((bp:getBleedingTime() or 0) > 0 or bp:scratched() or bp:bitten() or bp:isCut() or bp:isDeepWounded()) then
+        local hurt = (bp:getBleedingTime() or 0) > 0 or bp:scratched() or bp:bitten() or bp:isCut() or bp:isDeepWounded()
+        -- повязка испачкалась (кровь, грязь): её надо снять и наложить чистую, иначе рана загноится
+        local dirty = bp:bandaged() and (U.try(bp, "isBandageDirty") == true or (U.try(bp, "getBandageLife") or 1) <= 0)
+        if (not bp:bandaged() and hurt) or dirty then
             out[#out + 1] = bp
         end
     end
@@ -861,6 +864,14 @@ Tool("first_aid", { params = {}, fn = function(a, ctx, p)
         local bp = state.wounds[state.i]
         if not bp then return false end
         local name = tostring(bp:getType())
+        local b0
+        for _, it in ipairs(P.inventoryItems(pl)) do if isCleanBandage(it) then b0 = it; break end end
+        if bp:bandaged() then
+            -- грязную повязку снять, только если есть чем заменить
+            if not b0 then state.noBandage = state.noBandage + 1; return true end
+            ISTimedActionQueue.add(ISApplyBandage:new(pl, pl, nil, bp, false))
+            state.replaced = (state.replaced or 0) + 1
+        end
         local d
         for _, it in ipairs(P.inventoryItems(pl)) do if isDisinfectant(it) then d = it; break end end
         if d and (U.try(bp, "getAlcoholLevel") or 0) <= 0 then
@@ -2227,7 +2238,35 @@ local function parseFreq(ch)
     return math.floor(n)
 end
 
+-- Канал по названию («life» -> Life and Living): перебрать частоты устройства
+-- и спросить у игры имя канала на каждой.
+local function findChannelByName(dd, text)
+    local zr = getZomboidRadio and getZomboidRadio()
+    if not zr then return nil end
+    local mn = U.try(dd, "getMinChannelRange") or 0
+    local mx = U.try(dd, "getMaxChannelRange") or 0
+    if mx < mn then return nil end
+    local step = (mx - mn <= 2000) and 1 or 100
+    local want = (string.gsub(string.lower(tostring(text)), "[^%w]", ""))
+    for f = mn, mx, step do
+        local n = U.try(zr, "getChannelName", f)
+        if n then
+            local nn = (string.gsub(string.lower(tostring(n)), "[^%w]", ""))
+            if nn ~= "" and string.find(nn, want, 1, true) then return f, tostring(n) end
+        end
+    end
+    return nil
+end
+
 local function findRadio(p, a)
+    if a.tv then
+        local o = nearestObject(p, num(a.radius) or 15, function(o)
+            local dd = isWaveSignal(o) and U.try(o, "getDeviceData")
+            return dd ~= nil and U.try(dd, "getIsTelevision") == true
+        end)
+        if o then return { device = o, dd = o:getDeviceData(), name = tostring(P.objectName(o)), kind = "world" } end
+        return nil, "no TV nearby"
+    end
     if a.item_id then
         local it = invItem(p, a)
         local dd = it and U.try(it, "getDeviceData")
@@ -2251,7 +2290,7 @@ local function findRadio(p, a)
     return nil, "no radio in the inventory, in the vehicle or nearby"
 end
 
-Tool("radio", { params = { "value", "channel" }, fn = function(a, ctx, p)
+Tool("radio", { params = { "value", "channel", "tv" }, fn = function(a, ctx, p)
     local r, err = findRadio(p, a)
     if not r then return "error", err end
     local dd = r.dd
@@ -2260,6 +2299,10 @@ Tool("radio", { params = { "value", "channel" }, fn = function(a, ctx, p)
     local freq, label
     if want and a.channel then
         freq, label = parseFreq(a.channel)
+        if not freq and label ~= "emergency" then
+            freq, label = findChannelByName(dd, a.channel)
+            if not freq then return "error", "no channel named " .. tostring(a.channel) .. " on " .. r.name .. " (no broadcast or no power)" end
+        end
         if not freq and label == "emergency" then return "error", "the emergency broadcast frequency of this world is not known yet (DynamicRadio not loaded)" end
         if not freq then return "error", "unknown channel " .. tostring(a.channel) .. " (number in kHz like 91200, MHz like 91.2, or emergency)" end
         local mn, mx = U.try(dd, "getMinChannelRange"), U.try(dd, "getMaxChannelRange")
