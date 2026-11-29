@@ -1325,6 +1325,122 @@ function L.shove(player, z)
     return ok
 end
 
+-- Закрытая дверь рядом с зомби, между ним и персонажем (зомби ломится в неё).
+function L.doorBetween(player, z)
+    local zsq = z and z:getCurrentSquare()
+    if not zsq then return nil end
+    local cell = getCell()
+    local px, py = player:getX(), player:getY()
+    local zx, zy = z:getX(), z:getY()
+    local dpz = U.dist(px, py, zx, zy)
+    local best, bestD
+    for dx = -1, 1 do
+        for dy = -1, 1 do
+            local sq = cell:getGridSquare(zsq:getX() + dx, zsq:getY() + dy, zsq:getZ())
+            if sq then
+                local objs = sq:getObjects()
+                for i = 0, objs:size() - 1 do
+                    local o = objs:get(i)
+                    if P.isDoor(o) and U.try(o, "IsOpen") ~= true and U.try(o, "isBarricaded") ~= true then
+                        local ox, oy = sq:getX() + 0.5, sq:getY() + 0.5
+                        local dz = U.dist(ox, oy, zx, zy)
+                        -- дверь ближе к персонажу, чем сам зомби: она стоит между ними
+                        if dz <= 1.6 and U.dist(ox, oy, px, py) < dpz + 0.3 and (not bestD or dz < bestD) then
+                            best, bestD = o, dz
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return best
+end
+
+-- Засада у двери: зомби бьётся в закрытую дверь и сам не войдёт, ждать бессмысленно.
+-- Подойти к двери со своей стороны, отпереть, если заперта, открыть и сразу толкнуть
+-- зомби на землю; дальше бой обычным путём (встать на грудь и добить).
+-- Возвращает true, пока засада идёт (цикл боя ждёт).
+function L.doorAmbush(player, job, z, now, zid)
+    local a = job.amb
+    local gave = job.unreachable and job.unreachable[zid or z]
+    if not a and gave and now - gave < 60000 then return false end
+    if not a then
+        -- ждём 2.5 с: если зомби стоит на месте, а между нами закрытая дверь, он не войдёт
+        local zx, zy = z:getX(), z:getY()
+        local w = job.waitAt
+        if not w or w.id ~= z or U.dist(w.x, w.y, zx, zy) > 0.5 then
+            job.waitAt = { id = z, x = zx, y = zy, t = now }
+            return false
+        end
+        if now - w.t < 2500 then return false end
+        local door = L.doorBetween(player, z)
+        if not door then return false end
+        a = { door = door, phase = "approach", t = now }
+        job.amb = a
+        job.waitAt = nil
+        PZBridge.event("door_ambush", { x = door:getSquare():getX(), y = door:getSquare():getY() }, "zombie is banging on a closed door: opening it and shoving first")
+    end
+    local door = a.door
+    job.step = "door ambush: " .. a.phase
+    job.stepUI = T("UI_PZBridge_StepDoorAmbush")
+    if now - a.t > 20000 then
+        -- не вышло за 20 с: бросить засаду, этого зомби пока не трогать
+        job.amb = nil
+        job.unreachable = job.unreachable or {}
+        job.unreachable[zid or z] = now
+        return false
+    end
+    if a.phase == "approach" then
+        if P.isBusy(player) then return true end
+        local dsq = door:getSquare()
+        local ok = luautils.walkAdjWindowOrDoor(player, dsq, door)
+        if not ok then job.amb = nil; return false end
+        a.phase = "unlock"
+        return true
+    end
+    if a.phase == "unlock" then
+        if P.isBusy(player) then return true end
+        local locked = (U.try(door, "isLocked") == true) or (U.try(door, "isLockedByKey") == true)
+        if locked and not a.unlockTried then
+            a.unlockTried = true
+            ISTimedActionQueue.add(ISLockDoor:new(player, door, false))
+            return true
+        end
+        if locked then
+            -- ключа нет: дверь держит зомби снаружи, в засаду не выйти
+            job.amb = nil
+            job.unreachable = job.unreachable or {}
+            job.unreachable[zid or z] = now
+            return false
+        end
+        a.phase = "open"
+    end
+    if a.phase == "open" then
+        if P.isBusy(player) then return true end
+        if U.try(door, "IsOpen") ~= true then
+            -- лицом к зомби заранее, чтобы толчок вышел сразу после открытия
+            pcall(player.faceThisObject, player, z)
+            ISTimedActionQueue.add(ISOpenCloseDoor:new(player, door))
+        end
+        a.phase = "strike"
+        a.openAt = now
+        return true
+    end
+    if a.phase == "strike" then
+        if U.try(door, "IsOpen") ~= true then
+            if now - (a.openAt or now) > 3000 then job.amb = nil; return false end
+            return true
+        end
+        local d = U.dist(player:getX(), player:getY(), z:getX(), z:getY())
+        if d <= 1.5 and U.try(z, "isOnFloor") ~= true then
+            if L.shove(player, z) then job.lastAttackMs = now end
+        end
+        job.amb = nil
+        return false
+    end
+    return false
+end
+
 local function parseUntil(u)
     if u == nil or u == "clear" then return "clear", nil end
     local k, v = string.match(tostring(u), "^(%a+):(.+)$")
@@ -1433,6 +1549,13 @@ function L.startFight(ctx, p, args)
         end
         -- оружие
         local w = player:getPrimaryHandItem()
+        -- оружие сломалось (нож мог стать рукоятью): сказать об этом
+        local lw = job.lastWeapon
+        if lw and lw ~= w and (U.try(lw, "isBroken") == true or (U.try(lw, "getCondition") or 1) <= 0) and not job.brokeReported then
+            job.brokeReported = true
+            PZBridge.event("weapon_broke", { weapon = tostring(lw:getDisplayName()) }, "weapon broke: " .. tostring(lw:getDisplayName()))
+        end
+        if w and w ~= lw then job.lastWeapon = w; job.brokeReported = nil end
         if weaponMode ~= "current" and weaponMode ~= "none" and not P.isBusy(player) then
             local want
             if weaponMode == "best" then
@@ -1555,6 +1678,15 @@ function L.startFight(ctx, p, args)
         if downed then range = range + 0.2 end
         job.step = "target " .. tostring(target.id) .. " at " .. tostring(target.dist) .. " tiles, killed " .. k
         job.stepUI = T("UI_PZBridge_StepTarget", tostring(target.id), target.dist, k)
+        -- зомби за закрытой дверью: бить в дверь и ждать бессмысленно, засада (открыть и толкнуть)
+        if not downed and target.dist < 3.5 and (job.amb or L.doorBetween(player, z)) then
+            if job.mover then job.mover:cancel(player); job.mover = nil end
+            if L.doorAmbush(player, job, z, now, target.id) then return nil end
+            if not job.amb and L.doorBetween(player, z) then
+                pcall(player.faceThisObject, player, z)
+                return nil
+            end
+        end
         if target.dist > range then
             -- зомби сам идёт ко мне: стоять и ждать, иначе подходить
             if target.targeting and target.dist < 3.5 and not downed then

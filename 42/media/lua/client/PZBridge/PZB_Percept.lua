@@ -282,8 +282,8 @@ function P.matches(item, f)
         if not instanceof(item, "HandWeapon") then return false end
         if U.try(item, "isBroken") then return false end
         if U.try(item, "isRanged") and not f.firearms then return false end
-        -- отсеять «оружие» вроде ножниц с ничтожным уроном
-        return (U.try(item, "getMaxDamage") or 0) > 0.1
+        -- отсеять «оружие» вроде ножниц и ручек с ничтожным уроном
+        return P.isRealWeapon(item)
     elseif cat == "firearm" then
         return instanceof(item, "HandWeapon") and U.try(item, "isRanged") == true
     elseif cat == "water_container" then
@@ -293,10 +293,20 @@ function P.matches(item, f)
     end
 end
 
+-- Настоящее оружие, а не ручка, карандаш или ножницы: урон хотя бы 0.2.
+-- Ручки и карандаши ещё и нужны для отметок на карте, ими не дерёмся.
+function P.isRealWeapon(item)
+    if not instanceof(item, "HandWeapon") then return false end
+    local ft = tostring(U.try(item, "getFullType") or "")
+    if string.find(ft, "Pen", 1, true) or string.find(ft, "Pencil", 1, true) or string.find(ft, "Marker", 1, true) or string.find(ft, "Crayon", 1, true) then return false end
+    return (U.try(item, "getMaxDamage") or 0) >= 0.2
+end
+
 -- Оценка оружия ближнего боя: средний урон * доля прочности.
 function P.weaponScore(item)
     if not instanceof(item, "HandWeapon") then return -1 end
     if U.try(item, "isBroken") then return -1 end
+    if not P.isRealWeapon(item) and not U.try(item, "isRanged") then return 0 end
     local mn = U.try(item, "getMinDamage") or 0
     local mx = U.try(item, "getMaxDamage") or 0
     local cond = U.try(item, "getCondition") or 1
