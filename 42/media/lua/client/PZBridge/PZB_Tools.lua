@@ -743,6 +743,18 @@ Tool("get_sandbox", { kind = "control", params = {}, fn = function(a, ctx, p)
     return "ok", "sandbox settings", out
 end })
 
+Tool("set_sandbox", { kind = "control", params = { "name", "value" }, fn = function(a, ctx, p)
+    if not a.name or a.value == nil then return "error", "name and value required (e.g. name=MultiHitZombies value=true)" end
+    local ok, res = PZBridge.applySandbox(a.name, a.value)
+    if not ok then return "error", res end
+    local m = PZBridge.mem()
+    m.sandbox = m.sandbox or {}
+    m.sandbox[tostring(a.name)] = a.value
+    PZBridge.saveMemFile()
+    ctx.data = { name = tostring(a.name), value = res }
+    return "ok", tostring(a.name) .. " = " .. tostring(res) .. " (kept for this world, set again on every load)", ctx.data
+end })
+
 Tool("recipes", { kind = "control", params = { "what" }, fn = function(a, ctx, p)
     local it, err = invItem(p, a)
     if not it then return "error", err end

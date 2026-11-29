@@ -212,6 +212,8 @@ GAME_TOOLS = [
     ("stop_engine", "action", "Turn the engine off (stops the autopilot).", obj(WAIT)),
     ("exit_vehicle", "action", "Get out of the vehicle (stops the autopilot).", obj(WAIT)),
     ("get_sandbox", "control", "Sandbox settings of this world: zombie speed, transmission, when water and power shut off, alarms, loot rarity, days survived.", obj({})),
+    ("set_sandbox", "control", "Change a sandbox option of the running world when the player asks (e.g. name=MultiHitZombies value=true, forgotten at world creation). Uses the option names of SandboxOptions (ZombieLore.Speed for zombie settings). The value is kept in the world memory file and set again on every load.",
+     obj({"name": {"type": "string"}, "value": {"type": "string"}}, ["name", "value"])),
     ("first_aid", "action", "Treat all wounds: bleeding first, then the worst. A dirty (bloody) bandage is taken off and replaced with a clean one when there is one. Each wound is disinfected if there is something to do it with (alcohol wipes, disinfectant, strong alcohol), otherwise skipped, and bandaged with a clean bandage or clean rags. With not enough bandages it first rips a sheet, curtains or an unworn piece of clothing into rags. Dirty rags are never used.", obj(WAIT)),
     ("recipes", "control", "List crafting recipes available for an inventory item (B42 crafting, same as right-click on the item).", obj(ITEM)),
     ("craft", "action", "Run a crafting recipe on an inventory item, e.g. recipe=RipSheets on a sheet (10 rags) or RipClothing on unworn clothing. Use recipes to see names.", obj(merge(ITEM, {"recipe": {"type": "string"}}, WAIT), ["recipe"])),

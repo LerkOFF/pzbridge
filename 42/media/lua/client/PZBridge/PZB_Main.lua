@@ -415,6 +415,14 @@ local function onGameStart()
     -- старые команды из прошлых запусков не выполняем
     pcall(PZBridge.pollCommands, true)
     initInbox()
+    -- настройки песочницы, поставленные через set_sandbox, ставятся заново при каждой загрузке
+    pcall(function()
+        local m = PZBridge.mem()
+        for k, v in pairs(m.sandbox or {}) do
+            local ok, msg = PZBridge.applySandbox(k, v)
+            U.log("sandbox " .. tostring(k) .. " = " .. tostring(v) .. ": " .. tostring(msg))
+        end
+    end)
     local p = PZBridge.player()
     if p then lastBitten = p:getBodyDamage():getNumPartsBitten() end
     PZBridge.event("session_start", { version = PZBridge.VERSION, last_cmd_id = S.lastCmdId }, "PZBridge started")

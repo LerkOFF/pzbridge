@@ -99,7 +99,7 @@ end
 -- Знания, которые не должны теряться при загрузке сохранения без сохранения
 -- (modData откатывается вместе с сохранением): запертые двери, здания, куда не
 -- пройти, отмеченные места. Хранятся в отдельном файле на каждый мир.
-local PERSIST_KEYS = { "lockedDoors", "blockedBuildings", "places", "alarmBuildings" }
+local PERSIST_KEYS = { "lockedDoors", "blockedBuildings", "places", "alarmBuildings", "sandbox" }
 
 local function memFileName()
     local w = "world"
@@ -129,6 +129,27 @@ function PZBridge.saveMemFile()
     local out = {}
     for _, k in ipairs(PERSIST_KEYS) do out[k] = m[k] or {} end
     pcall(U.writeFile, memFileName(), U.jsonEncode(out))
+end
+
+-- Настройка песочницы в уже созданном мире (например, MultiHitZombies, забытая при создании).
+-- Значение ставится в SandboxOptions и в таблицу SandboxVars, запоминается в файле мира
+-- и ставится заново при каждой загрузке (на случай, если сохранение его не держит).
+function PZBridge.applySandbox(name, value)
+    local so = getSandboxOptions and getSandboxOptions()
+    if not so then return false, "no sandbox options" end
+    local opt = U.try(so, "getOptionByName", tostring(name))
+    if not opt then return false, "unknown sandbox option " .. tostring(name) end
+    local sv = tostring(value)
+    if sv == "true" or sv == "false" then value = (sv == "true") end
+    local ok = false
+    local co = U.try(opt, "asConfigOption")
+    if co then ok = pcall(co.parse, co, sv) end
+    if not ok then ok = pcall(opt.setValue, opt, value) end
+    if not ok then return false, "could not set " .. tostring(name) end
+    pcall(so.toLua, so)
+    if SandboxVars and not string.find(tostring(name), ".", 1, true) then SandboxVars[name] = value end
+    local now = co and U.try(co, "getValueAsString") or sv
+    return true, tostring(now)
 end
 
 function PZBridge.mem()
