@@ -256,7 +256,7 @@ function PZBridge.guardTick(p, now)
     -- Если доступ включён, но играет сам игрок, не мешать ему паузами.
     if not S.job and now - (S.lastAgentCmdMs or 0) > 120000 then return end
     local g = PZBridge.guard
-    if S.job and (S.job.name == "fight" or S.job.name == "flee") then return end
+    if S.job and (S.job.name == "fight" or S.job.name == "flee" or S.job.noAutopause) then return end
     local t = P.threat(p, g)
     local d = t.nearest_dist
     if not d or d > g.pause_distance then

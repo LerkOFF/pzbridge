@@ -817,6 +817,9 @@ function L.startMoveTo(ctx, p, x, y, z, args)
     local timeout = (args.timeout or 300) * 1000
     local job = { name = ctx.tool or "move_to", step = "going to " .. math.floor(x) .. "," .. math.floor(y),
                   stepUI = T("UI_PZBridge_StepGoTo", math.floor(x), math.floor(y)) }
+    -- без предохранителя или бегом агент уже решил идти мимо зомби (уход от погони):
+    -- автопауза такой ход не останавливает
+    job.noAutopause = (not useGuard) or args.mode == "run" or args.mode == "sprint"
     job.update = function(job, player, now)
         local threat = P.threat(player, g)
         job.threat = threat
@@ -1114,9 +1117,26 @@ function L.startSearch(ctx, p, args)
             PZBridge.event("guard", { reason = reason }, reason)
             return "interrupted", "threat: " .. reason
         end
+        if job.phase == "back_in" then
+            local st = job.mover:update(player, now, threat)
+            job.step = "back inside"
+            if st == "moving" then return nil end
+            job.mover:cancel(player)
+            job.phase = nil
+            -- остальные контейнеры той же части здания, куда ведёт улица, тоже пропустить:
+            -- оставить только те, что ближе к персонажу, чем 12 клеток, на его этаже
+            local keep = {}
+            for _, t in ipairs(todo) do
+                local d = U.dist(t.sq:getX() + 0.5, t.sq:getY() + 0.5, player:getX(), player:getY())
+                if d <= 12 and t.sq:getZ() == player:getZ() then keep[#keep + 1] = t
+                else job.result.containers[#job.result.containers + 1] = { id = t.cid, skipped = "other part of the building, outside route" } end
+            end
+            todo = keep
+            return nil
+        end
         if job.cur == nil then
             if #todo == 0 or job.result.searched >= maxC then
-                if bkey and #todo == 0 then
+                if bkey and #todo == 0 and not job.outsideSkips then
                     mem.visitedBuildings[bkey] = true
                     markSearched(player, job.result)
                 end
@@ -1135,6 +1155,28 @@ function L.startSearch(ctx, p, args)
         end
         local e = job.cur
         if job.phase == "walk" then
+            -- Контейнер внутри здания, а путь к нему ведёт на улицу (другая часть здания за
+            -- запертой дверью): на улице видно издалека. Если вокруг есть зомби, не выходить:
+            -- пропустить контейнер и вернуться внутрь.
+            local psq = player:getCurrentSquare()
+            local pOut = psq and U.try(psq, "isOutside") == true
+            if psq and not pOut then job.lastInside = { psq:getX(), psq:getY(), psq:getZ() } end
+            if pOut and job.lastInside and args.outside ~= true and U.try(e.sq, "isOutside") ~= true then
+                local zs = P.zombies(player, args.outside_radius or 25, false)
+                if #zs > 0 then
+                    job.mover:cancel(player)
+                    job.result.containers[#job.result.containers + 1] = { id = e.cid, skipped = "route goes outside with zombies near (" .. #zs .. " within 25)" }
+                    job.outsideSkips = (job.outsideSkips or 0) + 1
+                    if job.outsideSkips == 1 then
+                        PZBridge.event("search_outside_skip", { zombies = #zs }, "the way to the rest of the building goes outside and zombies are near: skipping it")
+                    end
+                    job.cur = nil
+                    local li = job.lastInside
+                    job.mover = L.newMover(li[1], li[2], li[3], { mode = "sneak", arrive = 0.8 })
+                    job.phase = "back_in"
+                    return nil
+                end
+            end
             local st, msg = job.mover:update(player, now, threat)
             local ctype = tostring(U.try(e.c, "getType"))
             job.step = "going to " .. ctype .. " (" .. e.sq:getX() .. "," .. e.sq:getY() .. ")"
