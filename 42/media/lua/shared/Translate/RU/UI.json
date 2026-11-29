@@ -51,6 +51,7 @@
     "UI_PZBridge_StepSeek": "ищу зомби",
     "UI_PZBridge_StepTarget": "цель %1 в %2 кл., убил %3",
     "UI_PZBridge_StepWash": "стираю",
+    "UI_PZBridge_StepRefuel": "заправляю",
     "UI_PZBridge_StepDoorAmbush": "зомби за дверью: открываю и толкаю первым",
     "UI_PZBridge_StepWait": "жду",
     "UI_PZBridge_StepTake": "беру %1",

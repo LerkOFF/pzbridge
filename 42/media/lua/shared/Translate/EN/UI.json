@@ -51,6 +51,7 @@
     "UI_PZBridge_StepSeek": "looking for zombies",
     "UI_PZBridge_StepTarget": "target %1 at %2 tiles, killed %3",
     "UI_PZBridge_StepWash": "washing",
+    "UI_PZBridge_StepRefuel": "taking fuel",
     "UI_PZBridge_StepDoorAmbush": "zombie behind the door: opening and shoving first",
     "UI_PZBridge_StepWait": "waiting",
     "UI_PZBridge_StepTake": "taking %1",

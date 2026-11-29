@@ -462,6 +462,123 @@ local function lockVehicle(lock)
     end
 end
 
+---------------------------------------------------------------------------
+-- Бензин: колонка работает, пока есть свет (getPipedFuelAmount > 0).
+---------------------------------------------------------------------------
+
+local function nearestPump(x, y, z, radius)
+    local best, bestD
+    local cell = getCell()
+    local r = math.floor(radius or 10)
+    for dx = -r, r do
+        for dy = -r, r do
+            local sq = cell:getGridSquare(math.floor(x) + dx, math.floor(y) + dy, z)
+            if sq then
+                local objs = sq:getObjects()
+                for i = 0, objs:size() - 1 do
+                    local o = objs:get(i)
+                    if (U.try(o, "getPipedFuelAmount") or 0) > 0 then
+                        local d = U.dist(sq:getX() + 0.5, sq:getY() + 0.5, x, y)
+                        if not bestD or d < bestD then best, bestD = o, d end
+                    end
+                end
+            end
+        end
+    end
+    return best, bestD
+end
+
+local function gasPercent(v)
+    local gt = U.try(v, "getPartById", "GasTank")
+    if not gt then return nil end
+    local cap = U.try(gt, "getContainerCapacity") or 0
+    local amt = U.try(gt, "getContainerContentAmount") or 0
+    return cap > 0 and U.round(amt / cap * 100, 0) or nil, gt
+end
+
+-- Заправить машину у колонки: машина должна стоять баком рядом с колонкой (2 клетки).
+Tool("refuel", { params = { "vehicle_id" }, fn = function(a, ctx, p)
+    local v, err = pickVehicle(a, p)
+    if not v then return "error", err end
+    local before, gt = gasPercent(v)
+    if not gt then return "error", "this vehicle has no gas tank" end
+    local pump = ISVehiclePartMenu.getNearbyFuelPump(v)
+    if not pump then
+        local any, d = nearestPump(v:getX(), v:getY(), v:getZ(), 15)
+        if any then return "error", "the gas tank is not next to the pump: park with the tank side within 2 tiles of the pump (" .. U.round(d, 0) .. " tiles now)" end
+        return "error", "no working gas pump near the vehicle (no power or the station is empty)"
+    end
+    ISVehiclePartMenu.onPumpGasoline(p, gt)
+    return L.actionJob(ctx, "refuel", function(job, pl)
+        local after = gasPercent(v)
+        if after and before and after > before then return "done", "refueled " .. before .. "% -> " .. after .. "%", { fuel_before = before, fuel_after = after } end
+        return "failed", "fuel did not change (path to the tank failed?)"
+    end, "refueling", T("UI_PZBridge_StepRefuel"))
+end })
+
+-- Налить бензин из колонки в канистру или пустые бутылки инвентаря.
+Tool("take_fuel", { params = { "item_id" }, fn = function(a, ctx, p)
+    local pump = nearestPump(p:getX(), p:getY(), p:getZ(), num(a.radius) or 10)
+    if not pump then return "error", "no working gas pump nearby (no power or the station is empty)" end
+    local list = {}
+    local function storeFuel(it)
+        local fc = U.try(it, "getFluidContainer")
+        if not fc then return false end
+        if fc:isEmpty() and not U.try(fc, "isInputLocked") then return true end
+        return Fluid and fc:contains(Fluid.Petrol) and fc:getAmount() < fc:getCapacity() and not U.try(it, "isBroken")
+    end
+    for _, it in ipairs(P.inventoryItems(p)) do
+        if (a.item_id and it:getID() == num(a.item_id)) or (not a.item_id and storeFuel(it)) then
+            -- без item_id: только канистры и пустые бутылки, не кружки и не кастрюли
+            local ft = tostring(it:getFullType())
+            local isCan = string.find(ft, "Petrol", 1, true) or string.find(ft, "Gas", 1, true) or string.find(ft, "Jerry", 1, true)
+            if a.item_id or isCan or a.bottles == true then list[#list + 1] = it end
+        end
+    end
+    if #list == 0 then return "error", "no empty gas can (or bottles=true for empty bottles, or item_id)" end
+    ISWorldObjectContextMenu.onTakeFuelNew(nil, pump, list, nil, p:getPlayerNum())
+    local names = U.array({})
+    for _, it in ipairs(list) do names[#names + 1] = tostring(it:getDisplayName()) end
+    return L.actionJob(ctx, "take_fuel", function(job, pl)
+        return "done", "filled " .. #names .. " containers with petrol", { items = names }
+    end, "taking fuel", T("UI_PZBridge_StepRefuel"))
+end })
+
+-- Разбить окно машины (громко!): так попадают в запертую машину без ключа -
+-- потом enter_vehicle и unlock_vehicle изнутри.
+Tool("smash_vehicle_window", { params = { "vehicle_id" }, fn = function(a, ctx, p)
+    local v, err = pickVehicle(a, p)
+    if not v then return "error", err end
+    local zs = P.zombies(p, 20, false)
+    if #zs > 0 and a.noisy_ok ~= true then
+        return "error", "smashing glass is loud and " .. #zs .. " zombies are within 20 tiles (noisy_ok=true to do it anyway)"
+    end
+    local best, bestD
+    for i = 0, (U.try(v, "getPartCount") or 0) - 1 do
+        local part = v:getPartByIndex(i)
+        local w = part and U.try(part, "getWindow")
+        if w and U.try(w, "isHittable") == true and U.try(w, "isDestroyed") ~= true then
+            local id = tostring(part:getId())
+            -- окно двери, а не лобовое: через него можно сесть и открыть двери
+            if string.find(id, "Window", 1, true) and not string.find(id, "Windshield", 1, true) then
+                local c = U.try(v, "getAreaCenter", part:getArea())
+                local d = c and U.dist(c:getX(), c:getY(), p:getX(), p:getY()) or 99
+                if not bestD or d < bestD then best, bestD = part, d end
+            end
+        end
+    end
+    if not best then return "error", "no side window to smash (already broken or none)" end
+    ISVehiclePartMenu.onSmashWindow(p, best)
+    local pid = tostring(best:getId())
+    return L.actionJob(ctx, "smash_vehicle_window", function(job, pl)
+        local w = best:getWindow()
+        if w and U.try(w, "isDestroyed") == true then
+            return "done", "smashed " .. pid .. ": now enter_vehicle and unlock_vehicle from inside", V.info(v, pl)
+        end
+        return "failed", "window not broken"
+    end, "smashing the window " .. pid, T("UI_PZBridge_StepSmash"))
+end })
+
 Tool("lock_vehicle", { params = { "vehicle_id" }, fn = lockVehicle(true) })
 Tool("unlock_vehicle", { params = { "vehicle_id" }, fn = lockVehicle(false) })
 

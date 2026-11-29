@@ -820,10 +820,13 @@ local function findRippable(p)
         local ft = tostring(it:getFullType())
         for _, r in ipairs(RIPPABLE) do if ft == r then return it, "RipSheets" end end
     end
-    for _, it in ipairs(P.inventoryItems(p)) do
-        if instanceof(it, "Clothing") and not U.try(it, "isWorn") and not U.try(it, "isEquipped") then
-            for _, r in ipairs((itemRecipes(p, it))) do
-                if recipeName(r) == "RipClothing" then return it, "RipClothing" end
+    -- хлопок рвётся руками, джинсы и кожа режутся ножницами или острым ножом (RipDenimClothing)
+    for _, want in ipairs({ "RipClothing", "RipDenimClothing" }) do
+        for _, it in ipairs(P.inventoryItems(p)) do
+            if instanceof(it, "Clothing") and not U.try(it, "isWorn") and not U.try(it, "isEquipped") then
+                for _, r in ipairs((itemRecipes(p, it))) do
+                    if recipeName(r) == want then return it, want end
+                end
             end
         end
     end
@@ -1059,6 +1062,28 @@ Tool("wash", { params = { "what", "x", "y", "z" }, fn = function(a, ctx, p)
     return L.actionJob(ctx, "wash", function(job, pl)
         return "done", "washed " .. #names .. " items", ctx.data
     end, "washing " .. #names .. " items", T("UI_PZBridge_StepWash"))
+end })
+
+-- Прочитать найденные карты (Луисвилл, Марч-Ридж, карты с заметками): они открывают
+-- районы на карте мира и тайники. Окно карты не показывается, действие то же, что у игрока.
+Tool("read_map", { params = { "item_id" }, fn = function(a, ctx, p)
+    if not ISReadMapItem then return "error", "map reading is not available" end
+    local list = {}
+    for _, it in ipairs(P.inventoryItems(p)) do
+        if instanceof(it, "MapItem") and (not a.item_id or it:getID() == num(a.item_id)) then list[#list + 1] = it end
+    end
+    if #list == 0 then return "error", "no map in the inventory" end
+    local names = U.array({})
+    for _, it in ipairs(list) do
+        ISInventoryPaneContextMenu.transferIfNeeded(p, it)
+        local act = ISReadMapItem:new(p, it)
+        act.showUI = function() end
+        ISTimedActionQueue.add(act)
+        names[#names + 1] = tostring(it:getDisplayName())
+    end
+    return L.actionJob(ctx, "read_map", function(job, pl)
+        return "done", "read " .. #names .. " maps: areas are on the world map now", { maps = names }
+    end, "reading maps", T("UI_PZBridge_StepRead", names[1]))
 end })
 
 Tool("drink", { params = { "what" }, fn = function(a, ctx, p)
