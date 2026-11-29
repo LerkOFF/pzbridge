@@ -490,12 +490,26 @@ function L.alarmWatch(player, now)
                 mem.alarmBuildings[key] = getGameTime():getWorldAgeHours()
                 mem.blockedBuildings[key] = mem.blockedBuildings[key] or ("alarm " .. PZBridge.gameTimeStr())
                 PZBridge.saveMemFile()
-                PZBridge.event("alarm", { building = key, x = math.floor(cx), y = math.floor(cy), dist = U.round(d, 1) },
-                    "house alarm went off: zombies from the whole area will come; leaving")
-                PZBridge.notify(T("UI_PZBridge_Alarm"), true)
-                if S.job then PZBridge.stopJob("alarm", "interrupted") end
-                if isGamePaused() then PZBridge.setPause(false) end
-                L.startFlee({ id = nil, tool = "flee" }, player, { distance = 60, mode = "run", x = cx, y = cy })
+                -- Бежать только когда действует агент (играет человек - его дело), и только если
+                -- сигнализация близко (до 20 клеток) или персонаж на улице. Далеко и в доме
+                -- безопаснее сидеть тихо: зомби идут к сигнализации мимо, а улица ведёт в толпу.
+                local agentActive = S.job ~= nil or now - (S.lastAgentCmdMs or 0) <= 120000
+                local psq = player:getCurrentSquare()
+                local inside = psq and psq:getBuilding() ~= nil and U.try(psq:getBuilding(), "getDef") ~= def
+                local flee = agentActive and (d <= 20 or not inside)
+                PZBridge.event("alarm", { building = key, x = math.floor(cx), y = math.floor(cy), dist = U.round(d, 1), fleeing = flee, inside = inside == true },
+                    flee and "house alarm went off: zombies from the whole area will come; leaving"
+                         or "house alarm went off " .. math.floor(d) .. " tiles away: staying inside and quiet, zombies go to the alarm")
+                if not agentActive then
+                    -- играет человек: только отметить здание
+                elseif flee then
+                    PZBridge.notify(T("UI_PZBridge_Alarm"), true)
+                    if S.job then PZBridge.stopJob("alarm", "interrupted") end
+                    if isGamePaused() then PZBridge.setPause(false) end
+                    L.startFlee({ id = nil, tool = "flee" }, player, { distance = 60, mode = "run", x = cx, y = cy })
+                else
+                    PZBridge.notify(T("UI_PZBridge_AlarmStay"), true)
+                end
             end
         end
     end

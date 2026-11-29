@@ -297,7 +297,7 @@ LOCAL_TOOLS = [
      obj({"text": {"type": "string"}, "say": {"type": "boolean", "description": "character speaks it, default true"}}, ["text"])),
     ("get_state", "Short state summary from the state file (position, health, wounds, stats, threat, job, alert, last command). full=true returns the whole state including inventory and nearby objects.",
      obj({"full": {"type": "boolean"}})),
-    ("get_events", "Events since a cursor: kill, found, container_searched, damage, bitten, alert, guard, fight_progress, job_done/failed/paused/interrupted, player_message, reply, access, alarm (house alarm), vehicle_alarm (car alarm nearby, the mod drives or runs away), climb_fence, map_mark, door_ambush, weapon_broke. Pass the returned cursor next time.",
+    ("get_events", "Events since a cursor: kill, found, container_searched, damage, bitten, alert, guard, fight_progress, job_done/failed/paused/interrupted, player_message, reply, access, alarm (house alarm: the mod flees when it is within 20 tiles or the player is outdoors, otherwise stays inside; data.fleeing), vehicle_alarm (car alarm nearby, the mod drives or runs away), climb_fence, map_mark, door_ambush, weapon_broke. Pass the returned cursor next time.",
      obj({"since": {"type": "number"}, "types": {"type": "array", "items": {"type": "string"}}, "limit": {"type": "number"}})),
     ("wait_for", "Block until a condition: action_done | idle | message | event:<type> | zombie_within:<R> | result:<cmd_id> | stat:<name><op><value> (e.g. stat:thirst<0.1). Several with '|'. Returns state summary and new events.",
      obj({"condition": {"type": "string"}, "timeout": {"type": "number", "description": "seconds, default 60, max 600"}}, ["condition"])),

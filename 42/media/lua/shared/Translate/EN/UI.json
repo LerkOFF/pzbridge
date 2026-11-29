@@ -80,6 +80,7 @@
     "UI_PZBridge_StepCraft": "crafting: %1",
     "UI_PZBridge_StepFirstAid": "first aid: disinfect and bandage",
     "UI_PZBridge_Alarm": "Alarm! The whole area will come here. Leaving.",
+    "UI_PZBridge_AlarmStay": "Alarm far away. Staying inside and quiet: zombies will go to it.",
     "UI_PZBridge_StepVehicle": "vehicle",
     "UI_PZBridge_StepDrive": "driving",
     "UI_PZBridge_StepResearch": "researching: %1",
