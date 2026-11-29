@@ -99,7 +99,7 @@ if Events.OnPlayerGetDamage then
             acc.sum, acc.n = acc.sum + amt, acc.n + 1
             J.dmg[ty] = acc
             local now = U.nowMs()
-            local continuous = (ty == "BLEEDING" or ty == "STARVATION" or ty == "DEHYDRATION" or ty == "INFECTION" or ty == "POISON")
+            local continuous = (ty == "BLEEDING" or ty == "STARVATION" or ty == "DEHYDRATION" or ty == "INFECTION" or ty == "POISON" or ty == "HEAVYLOAD" or ty == "COLD" or ty == "HYPOTHERMIA")
             if not continuous or now - acc.at >= 5000 then
                 J.write("damage", { type = ty, amount = U.round(acc.sum, 2), events = acc.n })
                 acc.sum, acc.n, acc.at = 0, 0, now
