@@ -278,41 +278,71 @@ local function reverseFrame(d, v)
     BaseVehicle.releaseVector3f(rel)
 end
 
+-- Руль толчками, но как у машины: пара сил (нос в одну сторону, хвост в другую) даёт
+-- чистый поворот без сдвига вбок. Желаемая скорость поворота ограничена, как у машины
+-- с радиусом разворота ~5 м, и растёт со скоростью; стоящую машину не крутим. Сила
+-- пропорциональна разнице желаемой и измеренной скорости поворота, поэтому её не
+-- раскачивает: лишний поворот гасится тем же механизмом.
+local TURN_R = 5.0      -- радиус разворота, м
+local KHEAD = 1.6       -- желаемая скорость поворота на радиан ошибки курса
+local KYAW = 1.3        -- сила на (рад/с) разницы, на кг
+
+local function headingOf(fx, fy) return math.atan2(fy, fx) end
+
 local function steerFrame()
     local d = drive
     if not d then return end
     local v = d.v
     if not v or isGamePaused() then return end
-    if d.reverse then reverseFrame(d, v); return end
+    if d.reverse then d.prevHead = nil; reverseFrame(d, v); return end
     local tx, ty = d.tx, d.ty
     local vx, vy = v:getX(), v:getY()
     local dx, dy = tx - vx, ty - vy
     local dist = math.sqrt(dx * dx + dy * dy)
-    if dist < 0.5 then return end
     local fx, fy = forward(v)
     if fx == 0 and fy == 0 then return end
+    local now = U.nowMs()
+    local head = headingOf(fx, fy)
+    -- измеренная скорость поворота (рад/с)
+    local rate = 0
+    if d.prevHead and d.prevT and now > d.prevT then
+        local dh = head - d.prevHead
+        if dh > math.pi then dh = dh - 2 * math.pi elseif dh < -math.pi then dh = dh + 2 * math.pi end
+        rate = dh / ((now - d.prevT) / 1000)
+    end
+    d.prevHead, d.prevT = head, now
+    if dist < 0.5 then return end
     local ux, uy = dx / dist, dy / dist
     local cross = fx * uy - fy * ux
     local dot = fx * ux + fy * uy
     local err = math.atan2(cross, dot)
     d.err = err
-    local steer = KP * err
-    if steer > STEER_MAX then steer = STEER_MAX elseif steer < -STEER_MAX then steer = -STEER_MAX end
-    if math.abs(steer) < 0.02 then return end
     local kmh = math.abs(v:getCurrentSpeedKmHour() or 0)
-    if kmh > 60 then kmh = 60 end
+    if kmh < 2.5 then return end
+    local ms = kmh / 3.6
+    local maxRate = ms / TURN_R
+    local want = KHEAD * err
+    if want > maxRate then want = maxRate elseif want < -maxRate then want = -maxRate end
+    -- знак измеренной скорости согласуем со знаком ошибки через d.sign (калибровка)
+    local diff = want - rate * d.sign
+    if math.abs(diff) < 0.02 then return end
     local mass = U.try(v, "getMass") or 1200
     local mult = getGameTime():getMultiplier()
     if mult < 0.1 then mult = 0.1 elseif mult > 3 then mult = 3 end
-    local F = math.abs(steer) * STRENGTH * (MASS_K * mass * kmh * kmh + MASS_BASE * mass) * IMPULSE_SCALE * (mult / MULT_NORM)
-    local sgn = (steer > 0 and 1 or -1) * d.sign
-    -- p: вектор курса, повёрнутый на 90 градусов
+    local F = KYAW * diff * mass * IMPULSE_SCALE * (mult / MULT_NORM) * 0.5
+    local lim = 3.0 * mass * IMPULSE_SCALE * (mult / MULT_NORM)
+    if F > lim then F = lim elseif F < -lim then F = -lim end
+    F = F * d.sign
     local px, py = -fy, fx
-    d.parity = -(d.parity or 1)
     local imp = BaseVehicle.allocVector3f()
     local rel = BaseVehicle.allocVector3f()
-    imp:set(sgn * F * px, 0, sgn * F * py)
-    rel:set(ARM * fx + d.parity * 0.5 * px, 0, ARM * fy + d.parity * 0.5 * py)
+    -- нос
+    imp:set(F * px, 0, F * py)
+    rel:set(ARM * fx, 0, ARM * fy)
+    v:addImpulse(imp, rel)
+    -- хвост в обратную сторону
+    imp:set(-F * px, 0, -F * py)
+    rel:set(-ARM * fx, 0, -ARM * fy)
     v:addImpulse(imp, rel)
     BaseVehicle.releaseVector3f(imp)
     BaseVehicle.releaseVector3f(rel)
@@ -369,11 +399,23 @@ function V.planRoute(v, tx, ty, opts)
     if W * H > 160000 then return nil, "too far for one route (over ~400x400 tiles): drive in legs" end
     local function key(x, y) return (x - minx) * H + (y - miny) end
     -- чужие машины
+    -- чужие машины: прямоугольник по их курсу (длина ~4.6, ширина ~2 клетки), а не квадрат:
+    -- на улице с машинами вдоль обочины квадраты перекрывали проезд целиком
     local vehBlock = {}
     for _, o in ipairs(cellVehicles()) do
         if o ~= v then
-            local ox, oy = math.floor(o:getX()), math.floor(o:getY())
-            for dx = -2, 2 do for dy = -2, 2 do vehBlock[key(ox + dx, oy + dy)] = true end end
+            local ox, oy = o:getX(), o:getY()
+            local fx, fy = forward(o)
+            if fx == 0 and fy == 0 then fx, fy = 1, 0 end
+            local hl, hw = 2.4, 1.1
+            for cx = math.floor(ox) - 3, math.floor(ox) + 3 do
+                for cy = math.floor(oy) - 3, math.floor(oy) + 3 do
+                    local dx, dy = cx + 0.5 - ox, cy + 0.5 - oy
+                    local along = math.abs(dx * fx + dy * fy)
+                    local side = math.abs(-dx * fy + dy * fx)
+                    if along <= hl + 0.35 and side <= hw + 0.35 then vehBlock[key(cx, cy)] = true end
+                end
+            end
         end
     end
     local avoid = opts.avoid or {}
@@ -503,7 +545,18 @@ function V.planRoute(v, tx, ty, opts)
             end
         end
     end
-    if not found then return nil, "no drivable route found (blocked by fences, walls or cars; " .. expanded .. " tiles checked)" end
+    if not found then
+        -- ближе всего к цели, куда можно доехать: подсказка для промежуточной точки
+        local bk, bd
+        for k2 in pairs(closed) do
+            local x2, y2 = minx + math.floor(k2 / H), miny + (k2 % H)
+            local d2 = h(x2, y2)
+            if not bd or d2 < bd then bk, bd = k2, d2 end
+        end
+        local hint = ""
+        if bk then hint = ", closest reachable " .. (minx + math.floor(bk / H)) .. "," .. (miny + (bk % H)) .. " (" .. math.floor(bd) .. " tiles short)" end
+        return nil, "no drivable route found (blocked by fences, walls or cars; " .. expanded .. " tiles checked" .. hint .. ")"
+    end
     local rev = {}
     local k = found
     while k do
@@ -552,7 +605,7 @@ Tool("drive_to", { params = { "x", "y" }, fn = function(a, ctx, p)
     local v = p:getVehicle()
     if not v or not v:isDriver(p) then return "error", "not in the driver seat (enter_vehicle, start_engine first)" end
     if not v:isEngineRunning() then return "error", "engine is off (start_engine)" end
-    local maxKmh = math.min(num(a.max_kmh) or 20, 60)
+    local maxKmh = math.min(num(a.max_kmh) or 15, 60)
     local arrive = num(a.arrive) or 4
     local gx, gy = num(a.x), num(a.y)
     local route = a.route ~= false and gx and gy and type(a.path) ~= "table"
@@ -646,7 +699,7 @@ Tool("drive_to", { params = { "x", "y" }, fn = function(a, ctx, p)
                 local path, _, final = plan(vx, vy)
                 if path and #path > 3 then d.pts, d.i, idx, d.legFinal = path, 1, 1, final end
             end
-            local L = 3.5 + kmh / 6
+            local L = 5 + kmh / 4
             d.tx, d.ty = lookahead(d.pts, idx, vx, vy, L)
             turn = turnAhead(d.pts, idx, 8)
         else
