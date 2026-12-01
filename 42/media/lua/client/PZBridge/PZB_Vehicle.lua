@@ -533,7 +533,9 @@ function V.planRoute(v, tx, ty, opts)
                     local step = (d[1] ~= 0 and d[2] ~= 0) and 1.414 or 1
                     local cost = step * ((sq and isRoadSq(sq)) and 1 or 2.2)
                     for _, av in ipairs(avoid) do
-                        if math.abs(nx - av[1]) <= 3 and math.abs(ny - av[2]) <= 3 then cost = cost + 25 end
+                        local ax, ay = math.abs(nx - av[1]), math.abs(ny - av[2])
+                        if ax <= 1 and ay <= 1 then cost = cost + 1000
+                        elseif ax <= 3 and ay <= 3 then cost = cost + 25 end
                     end
                     local ng = g[k] + cost
                     if not g[nk] or ng < g[nk] then
@@ -712,7 +714,9 @@ Tool("drive_to", { params = { "x", "y" }, fn = function(a, ctx, p)
         -- автонастройка знака толчка: если ошибка курса растёт при повороте, знак наоборот
         local err = math.abs(d.err or 0)
         if now - d.calib.t > 700 then
-            if d.calib.err and err > 0.35 and kmh > 3 and err > d.calib.err + 0.12 and d.calib.flips < 3 then
+            -- с рулём по скорости поворота знак известен из геометрии: прежняя подстройка по росту
+            -- ошибки курса срабатывала на манёврах и разворачивала машину не в ту сторону
+            if false and d.calib.err and err > 0.35 and kmh > 3 and err > d.calib.err + 0.12 and d.calib.flips < 3 then
                 d.sign = -d.sign
                 d.calib.flips = d.calib.flips + 1
                 PZBridge.event("drive_calibrate", { sign = d.sign }, "steering sign flipped")
