@@ -256,11 +256,34 @@ local function forward(v)
 end
 
 -- Каждый кадр: один толчок в нос по ошибке курса.
+-- Задний ход: управлять с клавиатуры нельзя, поэтому толкаем машину назад импульсом
+-- в центр, подбирая силу по скорости (пока машина не поехала назад ~4 км/ч).
+local function reverseFrame(d, v)
+    local r = d.reverse
+    local kmh = v:getCurrentSpeedKmHour() or 0
+    if kmh < -4 then return end
+    local fx, fy = forward(v)
+    if fx == 0 and fy == 0 then return end
+    local mass = U.try(v, "getMass") or 1200
+    local mult = getGameTime():getMultiplier()
+    if mult < 0.1 then mult = 0.1 elseif mult > 3 then mult = 3 end
+    if kmh > -1 then r.k = math.min((r.k or 0.02) * 1.12, 3.0) end
+    local F = r.k * mass * IMPULSE_SCALE * (mult / MULT_NORM)
+    local imp = BaseVehicle.allocVector3f()
+    local rel = BaseVehicle.allocVector3f()
+    imp:set(-F * fx, 0, -F * fy)
+    rel:set(0, 0, 0)
+    v:addImpulse(imp, rel)
+    BaseVehicle.releaseVector3f(imp)
+    BaseVehicle.releaseVector3f(rel)
+end
+
 local function steerFrame()
     local d = drive
     if not d then return end
     local v = d.v
     if not v or isGamePaused() then return end
+    if d.reverse then reverseFrame(d, v); return end
     local tx, ty = d.tx, d.ty
     local vx, vy = v:getX(), v:getY()
     local dx, dy = tx - vx, ty - vy
@@ -312,45 +335,323 @@ local function zombiesAhead(v, distMax)
     return n, nearest
 end
 
--- drive_to: ехать к точке (или по списку точек path=[[x,y],...]) на скорости до max_kmh.
+---------------------------------------------------------------------------
+-- Маршрут для машины: A* по клеткам. Машина шириной ~2 клетки, поэтому клетка годится,
+-- только если свободны она и её 8 соседей (нет стен, деревьев, твёрдых предметов,
+-- воды, помещений), а переход в соседнюю клетку не перекрыт стеной, забором, окном
+-- или дверью (и по бокам тоже). Асфальт дешевле травы. Чужие машины - препятствия.
+---------------------------------------------------------------------------
+
+local function isRoadSq(sq)
+    local f = sq:getFloor()
+    local spr = f and U.try(f, "getSprite")
+    local n = spr and U.try(spr, "getName")
+    if not n then return false end
+    n = string.lower(tostring(n))
+    return string.find(n, "street", 1, true) ~= nil or string.find(n, "road", 1, true) ~= nil
+end
+
+local function edgeBlocked(a, b)
+    if not a or not b then return true end
+    return a:isBlockedTo(b) or a:isWallTo(b) or a:isWindowTo(b) or a:isDoorTo(b) or a:isHoppableTo(b)
+end
+
+function V.planRoute(v, tx, ty, opts)
+    opts = opts or {}
+    local cell = getCell()
+    local z = math.floor(v:getZ())
+    local sx, sy = math.floor(v:getX()), math.floor(v:getY())
+    tx, ty = math.floor(tx), math.floor(ty)
+    local margin = 12
+    local minx, maxx = math.min(sx, tx) - margin, math.max(sx, tx) + margin
+    local miny, maxy = math.min(sy, ty) - margin, math.max(sy, ty) + margin
+    local W, H = maxx - minx + 1, maxy - miny + 1
+    if W * H > 160000 then return nil, "too far for one route (over ~400x400 tiles): drive in legs" end
+    local function key(x, y) return (x - minx) * H + (y - miny) end
+    -- чужие машины
+    local vehBlock = {}
+    for _, o in ipairs(cellVehicles()) do
+        if o ~= v then
+            local ox, oy = math.floor(o:getX()), math.floor(o:getY())
+            for dx = -2, 2 do for dy = -2, 2 do vehBlock[key(ox + dx, oy + dy)] = true end end
+        end
+    end
+    local avoid = opts.avoid or {}
+    local freeC = {}
+    local function free(x, y)
+        if x < minx or x > maxx or y < miny or y > maxy then return false end
+        local k = key(x, y)
+        local c = freeC[k]
+        if c ~= nil then return c end
+        local sq = cell:getGridSquare(x, y, z)
+        local ok = sq ~= nil and sq:getFloor() ~= nil and not vehBlock[k]
+        if ok and (sq:isSolid() or sq:isSolidTrans() or sq:HasTree()) then ok = false end
+        if ok and sq:getRoom() then ok = false end
+        if ok then
+            local props = sq:getProperties()
+            if props and IsoFlagType and props.has and props:has(IsoFlagType.water) then ok = false end
+        end
+        freeC[k] = ok
+        return ok
+    end
+    local carC = {}
+    local function carOK(x, y)
+        local k = key(x, y)
+        local c = carC[k]
+        if c ~= nil then return c end
+        local ok = free(x, y)
+        if ok then
+            for dx = -1, 1 do
+                for dy = -1, 1 do
+                    if not free(x + dx, y + dy) then ok = false; break end
+                end
+                if not ok then break end
+            end
+        end
+        if ok then
+            -- стены и заборы внутри квадрата 3x3 вокруг клетки
+            local c0 = cell:getGridSquare(x, y, z)
+            for _, d in ipairs({ { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } }) do
+                if edgeBlocked(c0, cell:getGridSquare(x + d[1], y + d[2], z)) then ok = false; break end
+            end
+        end
+        carC[k] = ok
+        return ok
+    end
+    -- переход между соседними клетками: ребро и боковые рёбра (ширина машины)
+    local function canStep(x, y, nx, ny)
+        local dx, dy = nx - x, ny - y
+        if dx ~= 0 and dy ~= 0 then
+            return canStep(x, y, x + dx, y) and canStep(x, y, x, y + dy)
+        end
+        local px, py = dy, dx -- перпендикуляр
+        for o = -1, 1 do
+            local a = cell:getGridSquare(x + px * o, y + py * o, z)
+            local b = cell:getGridSquare(nx + px * o, ny + py * o, z)
+            if edgeBlocked(a, b) then return false end
+        end
+        return true
+    end
+    -- цель: ближайшая годная клетка в радиусе 4 от точки
+    local goalR = opts.goal_radius or 4
+    local function isGoal(x, y) return math.abs(x - tx) <= goalR and math.abs(y - ty) <= goalR and carOK(x, y) end
+    -- двоичная куча
+    local heap, hn = {}, 0
+    local function push(f, k)
+        hn = hn + 1
+        heap[hn] = { f, k }
+        local i = hn
+        while i > 1 do
+            local p2 = math.floor(i / 2)
+            if heap[p2][1] <= heap[i][1] then break end
+            heap[p2], heap[i] = heap[i], heap[p2]
+            i = p2
+        end
+    end
+    local function pop()
+        if hn == 0 then return nil end
+        local top = heap[1]
+        heap[1] = heap[hn]; heap[hn] = nil; hn = hn - 1
+        local i = 1
+        while true do
+            local l, r, m = i * 2, i * 2 + 1, i
+            if l <= hn and heap[l][1] < heap[m][1] then m = l end
+            if r <= hn and heap[r][1] < heap[m][1] then m = r end
+            if m == i then break end
+            heap[m], heap[i] = heap[i], heap[m]
+            i = m
+        end
+        return top
+    end
+    local g, from, closed = {}, {}, {}
+    local function h(x, y) local a, b = x - tx, y - ty; return math.sqrt(a * a + b * b) end
+    local sk = key(sx, sy)
+    g[sk] = 0
+    push(h(sx, sy), sk)
+    local dirs = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 }, { 1, 1 }, { 1, -1 }, { -1, 1 }, { -1, -1 } }
+    local found, expanded = nil, 0
+    local maxExp = opts.max_expand or 25000
+    while true do
+        local top = pop()
+        if not top then break end
+        local k = top[2]
+        if not closed[k] then
+            closed[k] = true
+            expanded = expanded + 1
+            if expanded > maxExp then break end
+            local x, y = minx + math.floor(k / H), miny + (k % H)
+            if isGoal(x, y) then found = k; break end
+            -- у старта (машина стоит у забора) достаточно просто свободной клетки
+            local nearStart = math.abs(x - sx) <= 2 and math.abs(y - sy) <= 2
+            for _, d in ipairs(dirs) do
+                local nx, ny = x + d[1], y + d[2]
+                local nk = key(nx, ny)
+                if not closed[nk] and (carOK(nx, ny) or (nearStart and free(nx, ny))) and canStep(x, y, nx, ny) then
+                    local sq = cell:getGridSquare(nx, ny, z)
+                    local step = (d[1] ~= 0 and d[2] ~= 0) and 1.414 or 1
+                    local cost = step * ((sq and isRoadSq(sq)) and 1 or 2.2)
+                    for _, av in ipairs(avoid) do
+                        if math.abs(nx - av[1]) <= 3 and math.abs(ny - av[2]) <= 3 then cost = cost + 25 end
+                    end
+                    local ng = g[k] + cost
+                    if not g[nk] or ng < g[nk] then
+                        g[nk] = ng
+                        from[nk] = k
+                        push(ng + h(nx, ny), nk)
+                    end
+                end
+            end
+        end
+    end
+    if not found then return nil, "no drivable route found (blocked by fences, walls or cars; " .. expanded .. " tiles checked)" end
+    local rev = {}
+    local k = found
+    while k do
+        rev[#rev + 1] = { minx + math.floor(k / H) + 0.5, miny + (k % H) + 0.5 }
+        k = from[k]
+    end
+    local path = {}
+    for i = #rev, 1, -1 do path[#path + 1] = rev[i] end
+    return path, expanded
+end
+
+-- drive_to: ехать к точке по маршруту (V.planRoute), следуя за точкой на несколько
+-- клеток впереди по маршруту. Застряли - сдать назад и построить маршрут заново,
+-- обходя место, где застряли. route=false - старая езда по прямой (или path=[[x,y],...]).
+local function closestIdx(path, from, x, y)
+    local best, bd = from, nil
+    for i = math.max(1, from), math.min(#path, from + 25) do
+        local d = U.dist(path[i][1], path[i][2], x, y)
+        if not bd or d < bd then best, bd = i, d end
+    end
+    return best, bd
+end
+
+local function lookahead(path, idx, x, y, L)
+    for i = idx, #path do
+        if U.dist(path[i][1], path[i][2], x, y) >= L then return path[i][1], path[i][2], i end
+    end
+    return path[#path][1], path[#path][2], #path
+end
+
+-- насколько круто поворачивает маршрут впереди (радианы)
+local function turnAhead(path, idx, n)
+    local a = path[idx]
+    local b = path[math.min(#path, idx + math.floor(n / 2))]
+    local c = path[math.min(#path, idx + n)]
+    if not a or not b or not c then return 0 end
+    local x1, y1, x2, y2 = b[1] - a[1], b[2] - a[2], c[1] - b[1], c[2] - b[2]
+    local l1, l2 = math.sqrt(x1 * x1 + y1 * y1), math.sqrt(x2 * x2 + y2 * y2)
+    if l1 < 0.1 or l2 < 0.1 then return 0 end
+    local cosv = (x1 * x2 + y1 * y2) / (l1 * l2)
+    if cosv > 1 then cosv = 1 elseif cosv < -1 then cosv = -1 end
+    return math.acos(cosv)
+end
+
 Tool("drive_to", { params = { "x", "y" }, fn = function(a, ctx, p)
     local v = p:getVehicle()
     if not v or not v:isDriver(p) then return "error", "not in the driver seat (enter_vehicle, start_engine first)" end
     if not v:isEngineRunning() then return "error", "engine is off (start_engine)" end
+    local maxKmh = math.min(num(a.max_kmh) or 20, 60)
+    local arrive = num(a.arrive) or 4
+    local gx, gy = num(a.x), num(a.y)
+    local route = a.route ~= false and gx and gy and type(a.path) ~= "table"
     local pts = {}
-    if type(a.path) == "table" then
-        for _, pt in ipairs(a.path) do
-            if type(pt) == "table" and num(pt[1]) and num(pt[2]) then pts[#pts + 1] = { num(pt[1]), num(pt[2]) } end
-        end
+    local avoid = {}
+    -- дальняя цель: маршрут строится отрезками до 40 клеток (дальше карта не загружена)
+    local LEG = 40
+    local function legTarget(vx, vy)
+        local d = U.dist(vx, vy, gx, gy)
+        if d <= LEG then return gx, gy, true end
+        return vx + (gx - vx) / d * LEG, vy + (gy - vy) / d * LEG, false
     end
-    if num(a.x) and num(a.y) then pts[#pts + 1] = { num(a.x), num(a.y) } end
+    local function plan(vx, vy)
+        local lx, ly, final = legTarget(vx, vy)
+        local ok, path, info = pcall(V.planRoute, v, lx, ly, { avoid = avoid, goal_radius = final and 4 or 7 })
+        if not ok then return nil, "route error: " .. tostring(path) end
+        return path, info, final
+    end
+    local legFinal = true
+    if route then
+        local path, info, final = plan(v:getX(), v:getY())
+        if not path then return "error", info end
+        pts, legFinal = path, final
+    else
+        if type(a.path) == "table" then
+            for _, pt in ipairs(a.path) do
+                if type(pt) == "table" and num(pt[1]) and num(pt[2]) then pts[#pts + 1] = { num(pt[1]), num(pt[2]) } end
+            end
+        end
+        if gx and gy then pts[#pts + 1] = { gx, gy } end
+    end
     if #pts == 0 then return "error", "x,y or path required" end
-    local maxKmh = math.min(num(a.max_kmh) or 25, 60)
-    local arrive = num(a.arrive) or 5
+    gx, gy = gx or pts[#pts][1], gy or pts[#pts][2]
     V.stopDrive("replaced")
     drive = { v = v, pts = pts, i = 1, tx = pts[1][1], ty = pts[1][2], sign = 1, parity = 1,
-              calib = { t = U.nowMs(), err = nil, flips = 0 }, slowSince = nil }
+              calib = { t = U.nowMs(), err = nil, flips = 0 }, slowSince = nil, route = route, reverses = 0,
+              legFinal = legFinal, lastPlan = U.nowMs() }
     pcall(v.setRegulator, v, true)
-    pcall(v.setRegulatorSpeed, v, math.min(10, maxKmh))
+    pcall(v.setRegulatorSpeed, v, math.min(8, maxKmh))
+    PZBridge.event("drive_route", { tiles = #pts, routed = route == true }, route and ("route of " .. #pts .. " tiles") or "straight driving")
     local job = { name = "drive_to", step = "driving", stepUI = T("UI_PZBridge_StepDrive") }
     job.update = function(job, player, now)
         local d = drive
         if not d then return "interrupted", "drive stopped" end
         if player:getVehicle() ~= v then V.stopDrive("left vehicle"); return "failed", "not in the vehicle any more" end
         if not v:isEngineRunning() then V.stopDrive("engine off"); return "failed", "engine stopped (out of fuel?)" end
-        local dist = U.dist(v:getX(), v:getY(), d.tx, d.ty)
-        local last = d.i >= #d.pts
-        if dist <= (last and arrive or math.max(arrive, 6)) then
-            if last then
-                V.stopDrive("arrived")
-                return "done", "arrived at " .. math.floor(d.tx) .. "," .. math.floor(d.ty), V.info(v, player)
+        local vx, vy = v:getX(), v:getY()
+        local kmh = math.abs(v:getCurrentSpeedKmHour() or 0)
+        local goalDist = U.dist(vx, vy, gx, gy)
+        local endNear = false
+        if d.route and d.legFinal then
+            local last = d.pts[#d.pts]
+            endNear = U.dist(vx, vy, last[1], last[2]) <= 2.5
+        end
+        if goalDist <= arrive or endNear then
+            V.stopDrive("arrived")
+            return "done", "arrived at " .. math.floor(gx) .. "," .. math.floor(gy), V.info(v, player)
+        end
+        -- задний ход после застревания: 2 секунды или 2.5 клетки назад, потом новый маршрут
+        if d.reverse then
+            local r = d.reverse
+            local moved = U.dist(vx, vy, r.x, r.y)
+            job.step = "reversing " .. U.round(moved, 1) .. " tiles"
+            if moved >= 2.5 or now - r.t > 2500 then
+                d.reverse = nil
+                if d.route then
+                    local path, info, final = plan(vx, vy)
+                    if not path then V.stopDrive("no route"); return "failed", "stuck and no other route: " .. tostring(info), V.info(v, player) end
+                    d.pts, d.i, d.legFinal, d.lastPlan = path, 1, final, now
+                    PZBridge.event("drive_route", { tiles = #path, replanned = true }, "new route of " .. #path .. " tiles")
+                end
+                pcall(v.setRegulator, v, true)
+                d.slowSince = nil
             end
-            d.i = d.i + 1
-            d.tx, d.ty = d.pts[d.i][1], d.pts[d.i][2]
+            return nil
+        end
+        local turn = 0
+        if d.route then
+            local idx = closestIdx(d.pts, d.i, vx, vy)
+            d.i = idx
+            -- конец отрезка близко, а до цели далеко: следующий отрезок
+            local last = d.pts[#d.pts]
+            if not d.legFinal and U.dist(vx, vy, last[1], last[2]) < 8 and now - d.lastPlan > 2000 then
+                d.lastPlan = now
+                local path, _, final = plan(vx, vy)
+                if path and #path > 3 then d.pts, d.i, idx, d.legFinal = path, 1, 1, final end
+            end
+            local L = 3.5 + kmh / 6
+            d.tx, d.ty = lookahead(d.pts, idx, vx, vy, L)
+            turn = turnAhead(d.pts, idx, 8)
+        else
+            local dist = U.dist(vx, vy, d.tx, d.ty)
+            if dist <= math.max(arrive, 6) and d.i < #d.pts then
+                d.i = d.i + 1
+                d.tx, d.ty = d.pts[d.i][1], d.pts[d.i][2]
+            end
         end
         -- автонастройка знака толчка: если ошибка курса растёт при повороте, знак наоборот
         local err = math.abs(d.err or 0)
-        local kmh = math.abs(v:getCurrentSpeedKmHour() or 0)
         if now - d.calib.t > 700 then
             if d.calib.err and err > 0.35 and kmh > 3 and err > d.calib.err + 0.12 and d.calib.flips < 3 then
                 d.sign = -d.sign
@@ -359,17 +660,22 @@ Tool("drive_to", { params = { "x", "y" }, fn = function(a, ctx, p)
             end
             d.calib.t, d.calib.err = now, err
         end
-        -- скорость: медленно при большой ошибке курса, у цели и перед зомби
+        -- маршрут уходит назад (машина стоит носом в забор): сначала немного сдать назад
+        if d.route and err > 2.0 and kmh < 3 and (d.backTries or 0) < 2 then
+            d.backTries = (d.backTries or 0) + 1
+            pcall(v.setRegulator, v, false)
+            d.reverse = { t = now, x = vx, y = vy, k = 0.02 }
+            PZBridge.event("drive_reverse", { reason = "route starts behind" }, "the route goes behind the car: reversing first")
+            return nil
+        end
+        -- скорость: медленно при ошибке курса, перед поворотом маршрута, у цели и перед зомби
         local target = maxKmh
-        if err > 0.6 then target = math.min(target, 8) elseif err > 0.3 then target = math.min(target, 15) end
-        if dist < 20 then target = math.min(target, 10) end
+        if err > 0.6 then target = math.min(target, 7) elseif err > 0.3 then target = math.min(target, 12) end
+        if turn > 0.9 then target = math.min(target, 8) elseif turn > 0.4 then target = math.min(target, 12) end
+        if goalDist < 15 then target = math.min(target, 9) end
         local zn, zd = zombiesAhead(v, 14)
         if zn > 0 then
-            if zn >= 3 or (zd and zd < 4) then
-                target = 0
-            else
-                target = math.min(target, 6)
-            end
+            if zn >= 3 or (zd and zd < 4) then target = 0 else target = math.min(target, 6) end
         end
         if target <= 0 then
             pcall(v.setRegulator, v, false)
@@ -378,24 +684,33 @@ Tool("drive_to", { params = { "x", "y" }, fn = function(a, ctx, p)
             if not v:isRegulator() then pcall(v.setRegulator, v, true) end
             pcall(v.setRegulatorSpeed, v, math.max(5, math.floor(target)))
         end
-        -- застряли: скорость почти ноль 5 секунд, а ехать надо
+        -- застряли: скорость почти ноль 3 секунды, а ехать надо -> назад и в обход
         if kmh < 1.5 and target > 0 then
             d.slowSince = d.slowSince or now
-            if now - d.slowSince > 5000 then
-                V.stopDrive("stuck")
-                return "failed", "stuck (obstacle, ditch or zombies); get out or try another path", V.info(v, player)
+            if now - d.slowSince > 3000 then
+                if d.reverses >= 4 then
+                    V.stopDrive("stuck")
+                    return "failed", "stuck 4 times; get out or drive this part yourself", V.info(v, player)
+                end
+                d.reverses = d.reverses + 1
+                local fx, fy = forward(v)
+                avoid[#avoid + 1] = { math.floor(vx + fx * 3), math.floor(vy + fy * 3) }
+                pcall(v.setRegulator, v, false)
+                d.reverse = { t = now, x = vx, y = vy, k = 0.02 }
+                PZBridge.event("drive_reverse", { n = d.reverses }, "stuck: reversing and looking for another way")
+                return nil
             end
         else
             d.slowSince = nil
         end
-        job.step = string.format("driving to %d,%d: %.0f m, %.0f km/h, heading error %.0f deg%s",
-            math.floor(d.tx), math.floor(d.ty), dist, kmh, err * 57.3, zn > 0 and (", zombies ahead " .. zn) or "")
+        job.step = string.format("driving to %d,%d: %.0f m left, %.0f km/h, heading error %.0f deg%s",
+            math.floor(gx), math.floor(gy), goalDist, kmh, err * 57.3, zn > 0 and (", zombies ahead " .. zn) or "")
         job.stepUI = T("UI_PZBridge_StepDrive")
         return nil
     end
     job.stop = function(job, player) V.stopDrive("job stopped") end
     PZBridge.startJob(job, ctx)
-    return "running", "driving to " .. math.floor(drive.tx) .. "," .. math.floor(drive.ty)
+    return "running", route and ("driving by a route of " .. #pts .. " tiles") or ("driving to " .. math.floor(drive.tx) .. "," .. math.floor(drive.ty))
 end })
 
 Tool("stop_vehicle", { kind = "control", params = {}, fn = function(a, ctx, p)
