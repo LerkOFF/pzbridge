@@ -1187,7 +1187,12 @@ function L.startSearch(ctx, p, args)
             -- пропустить контейнер и вернуться внутрь.
             local psq = player:getCurrentSquare()
             local pOut = psq and U.try(psq, "isOutside") == true
-            if psq and not pOut then job.lastInside = { psq:getX(), psq:getY(), psq:getZ() } end
+            -- «внутри» считаем только само обыскиваемое здание: путь к нему из другого дома
+            -- по улице - обычная дорога, а не обход
+            local pb = psq and psq:getBuilding()
+            if psq and not pOut and pb and bkey and P.buildingKey(pb) == bkey then
+                job.lastInside = { psq:getX(), psq:getY(), psq:getZ() }
+            end
             if pOut and job.lastInside and args.outside ~= true and U.try(e.sq, "isOutside") ~= true then
                 local zs = P.zombies(player, args.outside_radius or 25, false)
                 if #zs > 0 then
