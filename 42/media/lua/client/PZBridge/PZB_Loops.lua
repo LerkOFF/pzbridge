@@ -1163,7 +1163,11 @@ function L.startSearch(ctx, p, args)
         end
         if job.cur == nil then
             if #todo == 0 or job.result.searched >= maxC then
-                if bkey and #todo == 0 and not job.outsideSkips then
+                -- здание обыскано, только если ни один контейнер не пропущен (заперто, не дойти)
+                local skipped = 0
+                for _, c in ipairs(job.result.containers) do if c.skipped then skipped = skipped + 1 end end
+                if skipped > 0 then job.result.skipped = skipped end
+                if bkey and #todo == 0 and not job.outsideSkips and skipped == 0 then
                     mem.visitedBuildings[bkey] = true
                     markSearched(player, job.result)
                 end
