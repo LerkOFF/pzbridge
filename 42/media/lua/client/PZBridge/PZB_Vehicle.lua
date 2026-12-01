@@ -362,7 +362,7 @@ function V.planRoute(v, tx, ty, opts)
     local z = math.floor(v:getZ())
     local sx, sy = math.floor(v:getX()), math.floor(v:getY())
     tx, ty = math.floor(tx), math.floor(ty)
-    local margin = 12
+    local margin = opts.margin or 12
     local minx, maxx = math.min(sx, tx) - margin, math.max(sx, tx) + margin
     local miny, maxy = math.min(sy, ty) - margin, math.max(sy, ty) + margin
     local W, H = maxx - minx + 1, maxy - miny + 1
@@ -567,8 +567,14 @@ Tool("drive_to", { params = { "x", "y" }, fn = function(a, ctx, p)
     end
     local function plan(vx, vy)
         local lx, ly, final = legTarget(vx, vy)
-        local ok, path, info = pcall(V.planRoute, v, lx, ly, { avoid = avoid, goal_radius = final and 4 or 7 })
-        if not ok then return nil, "route error: " .. tostring(path) end
+        -- сначала узкая рамка вокруг отрезка, не нашлось - шире (выезд со двора бывает в обход)
+        local path, info
+        for _, m in ipairs({ 12, 35 }) do
+            local ok, p1, i1 = pcall(V.planRoute, v, lx, ly, { avoid = avoid, goal_radius = final and 4 or 7, margin = m, max_expand = m > 12 and 40000 or 25000 })
+            if not ok then return nil, "route error: " .. tostring(p1) end
+            path, info = p1, i1
+            if path then break end
+        end
         return path, info, final
     end
     local legFinal = true
